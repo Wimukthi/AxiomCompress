@@ -1144,6 +1144,18 @@ Explorer's Axiom submenu. Clearing a choice removes Axiom's own registration for
 that choice. Windows can still require you to select your default app in its
 settings; registration does not bypass Windows' default-app controls.
 
+**Extract** adds three commands for archives. **Extract with Axiom...** opens
+the Extract dialog. **Extract here** extracts into the archive's own folder
+and keeps any file already there, saying how many it kept. **Extract to its
+own folder** extracts into a new folder named after the archive (`photos.zip`
+into `photos`, `src.tar.gz` into `src`), or `photos (2)` when that name is
+taken. An archive that already holds a single folder of its name, as many
+downloads do, is extracted beside itself instead, so you get `photos`, not
+`photos\photos`. Both work on several selected archives at once, in one
+progress window: a multi-volume set is read from its first volume, a damaged
+archive does not stop the others, and nothing is shown unless something went
+wrong.
+
 ### Updates: feed and startup checking
 
 ![Settings Updates with startup checking, channel, and custom HTTPS feed](images/axiom-settings-updates.png)

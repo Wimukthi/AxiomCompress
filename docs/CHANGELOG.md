@@ -23,6 +23,11 @@ Entries are condensed from the
   matches at any depth, a path such as `src/build` from any folder, and
   `cache/` folders only. A synchronize removes newly excluded entries from the
   archive.
+- **Extract here** and **Extract to its own folder** in Explorer's Axiom
+  submenu, for one archive or many at once, in one progress window and without
+  a dialog. The folder is named after the archive, and an archive that already
+  holds a single folder of that name is not given a second one around it.
+  Existing files are never replaced.
 
 ## [0.17.5.0] - 2026-11-24
 

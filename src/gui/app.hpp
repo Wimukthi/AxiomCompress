@@ -9,6 +9,8 @@ struct AxiomGuiStartupCommand {
         normal,
         add_to_archive,
         extract_archive,
+        extract_here,
+        extract_to_folder,
         test_archive,
     };
 

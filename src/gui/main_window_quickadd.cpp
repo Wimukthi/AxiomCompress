@@ -1,11 +1,51 @@
 // The quick Add/Extract flows used by shell integration.
 
 #include "gui/main_window_internal.hpp"
+#include "gui/extract_batch.hpp"
 #include "sfx/module_file.hpp"
 
 namespace axiom::gui {
 
 namespace {
+
+// Refuses an archive whose signature is invalid, or valid but not from a key
+// in the trusted keys folder (when one is set).
+void check_archive_signature(const fs::path& archive, const std::string& password,
+                             const std::wstring& trusted_keys_folder) {
+    const auto signature = axiom::verify_archive_signature(archive, password);
+    if (signature.present && !signature.valid) {
+        throw axiom::FormatError("archive signature is invalid");
+    }
+    if (!signature.present || !signature.valid || trusted_keys_folder.empty()) return;
+    std::error_code iterate_error;
+    for (fs::directory_iterator it(trusted_keys_folder,
+                                   fs::directory_options::skip_permission_denied,
+                                   iterate_error), end;
+         !iterate_error && it != end; it.increment(iterate_error)) {
+        std::error_code status_error;
+        if (!it->is_regular_file(status_error)) continue;
+        if (key_file_contains_public_key(it->path(), signature.public_key)) return;
+    }
+    throw axiom::FormatError("archive signature is valid but not trusted");
+}
+
+// extract_all, repairing the archive from its recovery record and trying once
+// more when it is damaged and the caller allows it.
+void extract_with_recovery(const axiom::ArchiveProvider* provider, const fs::path& archive,
+                           const fs::path& destination, const axiom::ExtractOptions& options,
+                           bool attempt_recovery, bool has_recovery_record) {
+    try {
+        provider->extract_all(archive, destination, options);
+    } catch (const axiom::FormatError&) {
+        if (!attempt_recovery || !has_recovery_record ||
+            !axiom::repair_archive(archive, options.operation)) {
+            throw;
+        }
+        auto retry_options = options;
+        retry_options.overwrite = axiom::ExtractOptions::Overwrite::overwrite;
+        provider->extract_all(archive, destination, retry_options);
+    }
+}
 
 class QuickAddController {
 public:
@@ -761,10 +801,13 @@ private:
 
 class QuickExtractController {
 public:
-    int run(HINSTANCE instance, std::wstring archive_path) {
-        if (archive_path.empty()) return 0;
+    int run(HINSTANCE instance, std::vector<fs::path> archives,
+            std::optional<ExtractBatchMode> batch) {
+        archives_ = batch ? batch_archives(archives) : std::move(archives);
+        if (archives_.empty()) return 0;
         instance_ = instance;
-        archive_ = fs::path(std::move(archive_path));
+        archive_ = archives_.front();
+        batch_ = batch;
         persisted_settings_ = axiom::gui::load_gui_settings();
         application_options_ = persisted_settings_.application;
         configure_dialog_appearance(application_options_);
@@ -784,11 +827,13 @@ public:
 
 private:
     static constexpr UINT kArchiveAnalysisDoneMessage = WM_APP + 20;
-    struct ArchiveAnalysisResult {
+    struct ArchiveAnalysis {
+        fs::path archive;
         const axiom::ArchiveProvider* provider = nullptr;
         axiom::ArchiveCapabilities capabilities;
         std::wstring error;
     };
+    using ArchiveAnalysisResult = std::vector<ArchiveAnalysis>;
     static const wchar_t* class_name() {
         return L"AxiomQuickExtractOwner";
     }
@@ -917,18 +962,23 @@ private:
 
     void begin_archive_analysis() {
         const HWND target = hwnd_;
-        const fs::path archive = archive_;
-        std::thread([target, archive] {
+        const std::vector<fs::path> archives =
+            batch_ ? archives_ : std::vector<fs::path>{archive_};
+        std::thread([target, archives] {
             auto result = std::make_unique<ArchiveAnalysisResult>();
-            try {
-                const auto* provider = axiom::archive_provider_for_path(archive);
-                if (provider == nullptr) {
-                    throw std::runtime_error("unsupported archive format");
+            for (const auto& archive : archives) {
+                auto& analysis = result->emplace_back();
+                analysis.archive = archive;
+                try {
+                    const auto* provider = axiom::archive_provider_for_path(archive);
+                    if (provider == nullptr) {
+                        throw std::runtime_error("unsupported archive format");
+                    }
+                    analysis.provider = provider;
+                    analysis.capabilities = provider->capabilities(archive);
+                } catch (const std::exception& error) {
+                    analysis.error = widen(error.what());
                 }
-                result->provider = provider;
-                result->capabilities = provider->capabilities(archive);
-            } catch (const std::exception& error) {
-                result->error = widen(error.what());
             }
             auto* payload = result.release();
             if (!PostMessageW(target, kArchiveAnalysisDoneMessage, 0,
@@ -941,15 +991,23 @@ private:
     void on_archive_analysis_done(LPARAM lparam) {
         std::unique_ptr<ArchiveAnalysisResult> result(
             reinterpret_cast<ArchiveAnalysisResult*>(lparam));
-        if (!result || !result->error.empty()) {
-            show_message(result ? result->error : L"Archive analysis failed.",
+        if (result && batch_) {
+            if (!start_batch_extract(std::move(*result))) {
+                done_ = true;
+                if (hwnd_ != nullptr && IsWindow(hwnd_)) DestroyWindow(hwnd_);
+            }
+            return;
+        }
+        if (!result || result->empty() || !result->front().error.empty()) {
+            show_message(result && !result->empty() ? result->front().error
+                                                    : L"Archive analysis failed.",
                          axiom::gui::MessageDialogIcon::error, L"Open archive");
             exit_code_ = 1;
             done_ = true;
             DestroyWindow(hwnd_);
             return;
         }
-        if (!prompt_and_start_extract(result->provider, result->capabilities)) {
+        if (!prompt_and_start_extract(result->front().provider, result->front().capabilities)) {
             done_ = true;
             if (hwnd_ != nullptr && IsWindow(hwnd_)) DestroyWindow(hwnd_);
         }
@@ -1042,46 +1100,135 @@ private:
                 const auto live_capabilities =
                     provider->capabilities(archive, run_options.password);
                 if (verify_signature && live_capabilities.authenticity) {
-                    const auto signature =
-                        axiom::verify_archive_signature(archive, run_options.password);
-                    if (signature.present && !signature.valid) {
-                        throw axiom::FormatError("archive signature is invalid");
-                    }
-                    if (signature.present && signature.valid &&
-                        !trusted_keys_folder.empty()) {
-                        bool trusted = false;
-                        std::error_code iterate_error;
-                        for (fs::directory_iterator it(
-                                 trusted_keys_folder,
-                                 fs::directory_options::skip_permission_denied,
-                                 iterate_error), end;
-                             !iterate_error && it != end;
-                             it.increment(iterate_error)) {
-                            std::error_code status_error;
-                            if (!it->is_regular_file(status_error)) continue;
-                            if (key_file_contains_public_key(it->path(),
-                                                            signature.public_key)) {
-                                trusted = true;
-                                break;
+                    check_archive_signature(archive, run_options.password, trusted_keys_folder);
+                }
+                extract_with_recovery(provider, archive, destination, run_options,
+                                      attempt_recovery, live_capabilities.recovery_records);
+            });
+        if (!started) {
+            restore_operation_priority();
+            operation_window_.close();
+            show_message(L"Another operation is already running.",
+                         axiom::gui::MessageDialogIcon::information);
+            exit_code_ = 1;
+            return false;
+        }
+        operation_window_.set_progress_source(operation_runner_.control());
+        return true;
+    }
+
+    // "Extract here" and "Extract to its own folder": no dialog, every archive
+    // in one operation with one progress window. A damaged or unreadable
+    // archive does not stop the others; the failures are listed at the end.
+    bool start_batch_extract(ArchiveAnalysisResult analyses) {
+        std::vector<std::wstring> failures;
+        std::vector<ArchiveAnalysis> usable;
+        bool any_encrypted = false;
+        for (auto& analysis : analyses) {
+            const std::wstring name = analysis.archive.filename().wstring();
+            if (!analysis.error.empty()) {
+                failures.push_back(name + L": " + analysis.error);
+            } else if (!analysis.capabilities.extract && !analysis.capabilities.encrypted) {
+                failures.push_back(name + L": this format does not support extraction");
+            } else {
+                any_encrypted = any_encrypted || analysis.capabilities.encrypted;
+                usable.push_back(std::move(analysis));
+            }
+        }
+        if (usable.empty()) {
+            show_failures(failures);
+            exit_code_ = 1;
+            return false;
+        }
+
+        std::wstring password;
+        if (any_encrypted && !axiom::gui::show_archive_password_dialog(hwnd_, password)) {
+            exit_code_ = 0;
+            return false;
+        }
+
+        axiom::ExtractOptions options;
+        options.thread_count = application_options_.default_thread_count;
+        options.io_buffer_size = configured_io_buffer_size(application_options_);
+        options.mark_of_the_web = configured_mark_of_the_web(application_options_);
+        // Nothing already there is replaced: "Extract here" keeps existing
+        // files and says how many it kept, and "Extract to its own folder"
+        // always makes a new folder.
+        options.overwrite = axiom::ExtractOptions::Overwrite::skip;
+        options.password = utf8(password);
+        secure_clear(password);
+        const bool verify_signature = application_options_.verify_signatures;
+        const std::wstring trusted_keys_folder = application_options_.trusted_keys_folder;
+        const ExtractBatchMode mode = *batch_;
+        auto failure_list = std::make_shared<std::vector<std::wstring>>(std::move(failures));
+        batch_failures_ = failure_list;
+
+        const std::wstring title = usable.size() == 1
+            ? std::wstring(L"Extracting archive")
+            : L"Extracting " + std::to_wstring(usable.size()) + L" archives";
+        if (!operation_window_.create(
+                hwnd_, instance_, title, usable.front().archive,
+                make_operation_window_theme(theme_),
+                [this](bool paused) {
+                    if (!operation_runner_.running()) return;
+                    operation_runner_.set_paused(paused);
+                },
+                [this] {
+                    if (!operation_runner_.running()) return;
+                    operation_runner_.cancel();
+                    operation_window_.set_cancelling();
+                })) {
+            show_message(L"Could not create the operation progress window.",
+                         axiom::gui::MessageDialogIcon::error);
+            exit_code_ = 1;
+            return false;
+        }
+
+        apply_operation_priority();
+        const bool started = operation_runner_.start(
+            hwnd_, kOperationDoneMessage, title, L"",
+            [usable = std::move(usable), options, mode, verify_signature,
+             trusted_keys_folder, failure_list](
+                std::shared_ptr<axiom::OperationControl> operation) mutable {
+                for (const auto& item : usable) {
+                    operation->checkpoint();
+                    auto run_options = options;
+                    run_options.operation = operation;
+                    if (!item.capabilities.encrypted) run_options.password.clear();
+                    try {
+                        const auto live = item.provider->capabilities(item.archive,
+                                                                      run_options.password);
+                        if (verify_signature && live.authenticity) {
+                            check_archive_signature(item.archive, run_options.password,
+                                                    trusted_keys_folder);
+                        }
+                        const auto entries = item.provider->list(item.archive, run_options.password);
+                        const auto target = extract_batch_target(item.archive, entries, mode);
+                        std::size_t kept = 0;
+                        if (mode == ExtractBatchMode::here) {
+                            for (const auto& entry : entries) {
+                                if (entry.is_directory) continue;
+                                std::error_code error;
+                                if (fs::exists(target.destination / core::path_from_utf8(entry.path), error)) {
+                                    ++kept;
+                                }
                             }
                         }
-                        if (!trusted) {
-                            throw axiom::FormatError(
-                                "archive signature is valid but not trusted");
+                        extract_with_recovery(item.provider, item.archive, target.destination,
+                                              run_options, true, live.recovery_records);
+                        if (kept != 0) {
+                            operation->add_warning(
+                                {utf8(item.archive.filename().wstring()),
+                                 std::to_string(kept) +
+                                     (kept == 1 ? " file was already there and was kept"
+                                                : " files were already there and were kept")});
                         }
-                    }
-                }
-                try {
-                    provider->extract_all(archive, destination, run_options);
-                } catch (const axiom::FormatError&) {
-                    if (!attempt_recovery || !live_capabilities.recovery_records ||
-                        !axiom::repair_archive(archive, operation)) {
+                    } catch (const axiom::OperationCancelled&) {
                         throw;
+                    } catch (const std::exception& error) {
+                        failure_list->push_back(item.archive.filename().wstring() + L": " +
+                                                widen(error.what()));
                     }
-                    auto retry_options = run_options;
-                    retry_options.overwrite =
-                        axiom::ExtractOptions::Overwrite::overwrite;
-                    provider->extract_all(archive, destination, retry_options);
                 }
             });
         if (!started) {
@@ -1094,6 +1241,27 @@ private:
         }
         operation_window_.set_progress_source(operation_runner_.control());
         return true;
+    }
+
+    void show_failures(const std::vector<std::wstring>& failures,
+                       std::wstring_view also = {}) const {
+        if (failures.empty()) return;
+        std::wstring message = failures.size() == 1
+            ? std::wstring(L"Could not extract ")
+            : L"Could not extract " + std::to_wstring(failures.size()) + L" archives:\n\n";
+        constexpr std::size_t kShown = 12;
+        for (std::size_t index = 0; index < failures.size() && index < kShown; ++index) {
+            if (index != 0) message += L"\n";
+            message += failures[index];
+        }
+        if (failures.size() > kShown) {
+            message += L"\n...and " + std::to_wstring(failures.size() - kShown) + L" more.";
+        }
+        if (!also.empty()) {
+            message += L"\n\n";
+            message += also;
+        }
+        show_message(message, axiom::gui::MessageDialogIcon::error, L"Axiom error");
     }
 
     void apply_operation_priority() {
@@ -1131,6 +1299,28 @@ private:
         operation_window_.close();
         exit_code_ = (!result || result->ok || result->cancelled) ? 0 : 1;
         done_ = true;
+        if (batch_) {
+            // Quiet on success, as Explorer's own copy is; failures and kept
+            // files are reported.
+            const auto failures = batch_failures_ ? *batch_failures_ : std::vector<std::wstring>{};
+            std::wstring warnings;
+            if (result && result->ok && result->has_warnings) {
+                warnings = result->message;
+                const auto start = warnings.find_first_not_of(L"\r\n ");
+                warnings.erase(0, start == std::wstring::npos ? warnings.size() : start);
+            }
+            if (!failures.empty()) {
+                exit_code_ = 1;
+                show_failures(failures, warnings);
+            } else if (result && !result->ok && !result->cancelled) {
+                show_message(result->message, axiom::gui::MessageDialogIcon::error,
+                             L"Axiom error");
+            } else if (!warnings.empty()) {
+                show_message(warnings, axiom::gui::MessageDialogIcon::warning, L"Axiom");
+            }
+            DestroyWindow(hwnd_);
+            return;
+        }
         if (result && !result->cancelled) {
             show_message(result->message,
                          result->ok ? axiom::gui::MessageDialogIcon::information
@@ -1146,6 +1336,9 @@ private:
     axiom::gui::PersistedGuiSettings persisted_settings_;
     axiom::gui::ApplicationDialogOptions application_options_;
     fs::path archive_;
+    std::vector<fs::path> archives_;
+    std::optional<ExtractBatchMode> batch_;
+    std::shared_ptr<std::vector<std::wstring>> batch_failures_;
     axiom::gui::OperationRunner operation_runner_;
     axiom::gui::OperationProgressWindow operation_window_;
     DWORD previous_priority_class_ = 0;
@@ -1168,7 +1361,18 @@ int run_quick_add_to_archive(HINSTANCE instance, const std::vector<std::wstring>
 
 int run_quick_extract_archive(HINSTANCE instance, const std::wstring& path) {
     QuickExtractController controller;
-    return controller.run(instance, path);
+    return controller.run(instance, {fs::path(path)}, std::nullopt);
+}
+
+int run_quick_extract_batch(HINSTANCE instance, const std::vector<std::wstring>& paths,
+                            bool own_folder) {
+    std::vector<fs::path> archives;
+    for (const auto& path : paths) {
+        if (!path.empty()) archives.emplace_back(path);
+    }
+    QuickExtractController controller;
+    return controller.run(instance, std::move(archives),
+                          own_folder ? ExtractBatchMode::own_folder : ExtractBatchMode::here);
 }
 
 

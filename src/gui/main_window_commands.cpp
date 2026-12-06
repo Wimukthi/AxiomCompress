@@ -1718,6 +1718,18 @@ void MainWindow::apply_shell_integration() const {
                                quoted_executable_command(executable, L"--extract \"%1\""),
                                kArchiveIconIndex);
     }
+    if (application_options_.context_extract) {
+        apply_shell_subcommand(archive_subcommands, L"021ExtractHere",
+                               L"Extract here",
+                               quoted_executable_command(executable,
+                                                         L"--extract-here \"%1\" %*"),
+                               kArchiveIconIndex, L"Player");
+        apply_shell_subcommand(archive_subcommands, L"022ExtractToFolder",
+                               L"Extract to its own folder",
+                               quoted_executable_command(executable,
+                                                         L"--extract-to-folder \"%1\" %*"),
+                               kArchiveIconIndex, L"Player");
+    }
     if (application_options_.context_test) {
         apply_shell_subcommand(archive_subcommands, L"030Test",
                                L"Test with Axiom",

@@ -29,6 +29,7 @@
 #include "entropy/range.hpp"
 #include "gui/archive_feature_options.hpp"
 #include "gui/archive_update_plan.hpp"
+#include "gui/extract_batch.hpp"
 #include "gui/file_manager_model.hpp"
 // miniz declares its full static helper set in the header, so every
 // translation unit that includes it leaves most of them unused. The
@@ -9635,6 +9636,55 @@ void test_archive_exclude_include() {
     fs::remove_all(root);
 }
 
+void test_extract_batch_rules() {
+    using axiom::gui::archive_folder_name;
+    AXIOM_CHECK(archive_folder_name("D:/x/photos.zip") == L"photos");
+    AXIOM_CHECK(archive_folder_name("src.tar.gz") == L"src");
+    AXIOM_CHECK(archive_folder_name("src.TAR.XZ") == L"src");
+    AXIOM_CHECK(archive_folder_name("set.part01.rar") == L"set");
+    AXIOM_CHECK(archive_folder_name("disk.7z.001") == L"disk");
+    AXIOM_CHECK(archive_folder_name("v1.2 release.axar") == L"v1.2 release");
+    AXIOM_CHECK(archive_folder_name(".hidden") == L".hidden");
+    AXIOM_CHECK(archive_folder_name("noext") == L"noext");
+
+    const std::vector<fs::path> selected = {"a.part1.rar", "a.part2.rar", "b.part2.rar",
+                                            "c.7z.001", "c.7z.002", "d.rar", "d.r00",
+                                            "e.zip", "e.z01", "f.r00"};
+    const std::vector<fs::path> expected = {"a.part1.rar", "b.part2.rar", "c.7z.001",
+                                            "d.rar", "e.zip", "f.r00"};
+    AXIOM_CHECK(axiom::gui::batch_archives(selected) == expected);
+
+    using axiom::ArchiveEntry;
+    using axiom::gui::single_top_folder_named;
+    const std::vector<ArchiveEntry> doubled = {{.path = "Photos", .is_directory = true},
+                                               {.path = "Photos/a.jpg"},
+                                               {.path = "Photos/2024/b.jpg"}};
+    AXIOM_CHECK(single_top_folder_named(doubled, L"photos"));
+    AXIOM_CHECK(!single_top_folder_named(doubled, L"pics"));
+    const std::vector<ArchiveEntry> loose = {{.path = "Photos/a.jpg"}, {.path = "b.jpg"}};
+    AXIOM_CHECK(!single_top_folder_named(loose, L"photos"));
+    const std::vector<ArchiveEntry> file_named = {{.path = "photos"}};
+    AXIOM_CHECK(!single_top_folder_named(file_named, L"photos"));
+    AXIOM_CHECK(!single_top_folder_named({}, L"photos"));
+
+    const auto root = make_temp_dir();
+    using axiom::gui::ExtractBatchMode;
+    using axiom::gui::extract_batch_target;
+    const auto archive = root / "photos.zip";
+    auto target = extract_batch_target(archive, doubled, ExtractBatchMode::own_folder);
+    AXIOM_CHECK(target.destination == root && target.shown == root / "photos");
+    target = extract_batch_target(archive, loose, ExtractBatchMode::own_folder);
+    AXIOM_CHECK(target.destination == root / "photos");
+    fs::create_directories(root / "photos");
+    target = extract_batch_target(archive, loose, ExtractBatchMode::own_folder);
+    AXIOM_CHECK(target.destination == root / "photos (2)");
+    target = extract_batch_target(archive, doubled, ExtractBatchMode::own_folder);
+    AXIOM_CHECK(target.destination == root / "photos (2)");
+    target = extract_batch_target(archive, loose, ExtractBatchMode::here);
+    AXIOM_CHECK(target.destination == root);
+    fs::remove_all(root);
+}
+
 void test_archive_update_plan_model() {
     const auto root = make_temp_dir();
     const auto source = root / "source";
@@ -9754,6 +9804,7 @@ constexpr RegisteredTest kTests[] = {
     {"archive_update_plan_model", test_archive_update_plan_model},
     {"input_filter_patterns", test_input_filter_patterns},
     {"archive_exclude_include", test_archive_exclude_include},
+    {"extract_batch_rules", test_extract_batch_rules},
     {"compression_level_presets", test_compression_level_presets},
     {"swarm_extended_levels", test_swarm_extended_levels},
     {"reversible_transforms_and_v7", test_reversible_transforms_and_v7},

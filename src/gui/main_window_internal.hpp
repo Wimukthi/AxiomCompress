@@ -1766,4 +1766,7 @@ private:
 };
 int run_quick_add_to_archive(HINSTANCE instance, const std::vector<std::wstring>& paths);
 int run_quick_extract_archive(HINSTANCE instance, const std::wstring& path);
+// Explorer's "Extract here" (own_folder false) and "Extract to its own folder".
+int run_quick_extract_batch(HINSTANCE instance, const std::vector<std::wstring>& paths,
+                            bool own_folder);
 }  // namespace axiom::gui

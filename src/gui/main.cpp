@@ -105,14 +105,15 @@ bool receive_shell_add_paths(HANDLE pipe, std::vector<std::wstring>& paths) {
 // Explorer can start one legacy static-verb process per selected item even
 // with MultiSelectModel=Player. Coalesce that launch burst before showing UI so
 // the user gets one archive dialog containing the complete selection.
-bool coordinate_shell_add(std::vector<std::wstring>& paths) {
+// `channel` keeps each verb's burst apart ("ShellAdd", "ShellExtractHere", ...).
+bool coordinate_shell_batch(const wchar_t* channel, std::vector<std::wstring>& paths) {
     DWORD session_id = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session_id);
-    const std::wstring suffix = std::to_wstring(session_id);
+    const std::wstring suffix = std::wstring(channel) + L"." + std::to_wstring(session_id);
     const std::wstring mutex_name =
-        L"Local\\AxiomCompress.ShellAdd." + suffix;
+        L"Local\\AxiomCompress." + suffix;
     const std::wstring pipe_name =
-        L"\\\\.\\pipe\\AxiomCompress.ShellAdd." + suffix;
+        L"\\\\.\\pipe\\AxiomCompress." + suffix;
 
     HANDLE mutex = CreateMutexW(nullptr, TRUE, mutex_name.c_str());
     if (mutex == nullptr) return true;
@@ -174,6 +175,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             for (int index = 2; index < argument_count; ++index) {
                 append_unique_shell_path(startup.paths, arguments[index]);
             }
+        } else if ((_wcsicmp(first.c_str(), L"--extract-here") == 0 ||
+                    _wcsicmp(first.c_str(), L"--extract-to-folder") == 0) &&
+                   argument_count > 2) {
+            startup.kind = _wcsicmp(first.c_str(), L"--extract-here") == 0
+                ? AxiomGuiStartupCommand::Kind::extract_here
+                : AxiomGuiStartupCommand::Kind::extract_to_folder;
+            for (int index = 2; index < argument_count; ++index) {
+                append_unique_shell_path(startup.paths, arguments[index]);
+            }
         } else if (_wcsicmp(first.c_str(), L"--extract") == 0 && argument_count > 2) {
             startup.kind = AxiomGuiStartupCommand::Kind::extract_archive;
             startup.paths.emplace_back(arguments[2]);
@@ -187,8 +197,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         }
     }
     if (arguments != nullptr) LocalFree(arguments);
-    if (startup.kind == AxiomGuiStartupCommand::Kind::add_to_archive &&
-        !coordinate_shell_add(startup.paths)) {
+    const wchar_t* channel = nullptr;
+    switch (startup.kind) {
+        case AxiomGuiStartupCommand::Kind::add_to_archive: channel = L"ShellAdd"; break;
+        case AxiomGuiStartupCommand::Kind::extract_here: channel = L"ShellExtractHere"; break;
+        case AxiomGuiStartupCommand::Kind::extract_to_folder: channel = L"ShellExtractFolder"; break;
+        default: break;
+    }
+    if (channel != nullptr && !coordinate_shell_batch(channel, startup.paths)) {
         return 0;
     }
     return run_axiom_gui(instance, show_command, std::move(initial_path), std::move(startup));

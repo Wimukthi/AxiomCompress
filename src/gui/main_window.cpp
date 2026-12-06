@@ -1416,6 +1416,15 @@ int run_axiom_gui(HINSTANCE instance,
         OleUninitialize();
         return result;
     }
+    if ((startup_command.kind == AxiomGuiStartupCommand::Kind::extract_here ||
+         startup_command.kind == AxiomGuiStartupCommand::Kind::extract_to_folder) &&
+        !startup_command.paths.empty()) {
+        const int result = run_quick_extract_batch(
+            instance, startup_command.paths,
+            startup_command.kind == AxiomGuiStartupCommand::Kind::extract_to_folder);
+        OleUninitialize();
+        return result;
+    }
     if (startup_command.kind == AxiomGuiStartupCommand::Kind::extract_archive &&
         !startup_command.paths.empty()) {
         const int result = run_quick_extract_archive(instance, startup_command.paths.front());
