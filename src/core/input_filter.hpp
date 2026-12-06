@@ -92,7 +92,15 @@ private:
 
     static Text fold(Text text) {
 #if defined(_WIN32)
-        if (!text.empty()) CharLowerBuffW(text.data(), static_cast<DWORD>(text.size()));
+        // LCMapStringEx is in kernel32, which every target links; CharLowerBuffW
+        // would pull user32 into the command line tool and the fuzzers.
+        if (!text.empty()) {
+            Text lowered(text.size(), Text::value_type{});
+            const int written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, text.data(),
+                                              static_cast<int>(text.size()), lowered.data(),
+                                              static_cast<int>(lowered.size()), nullptr, nullptr, 0);
+            if (written == static_cast<int>(text.size())) text = std::move(lowered);
+        }
 #endif
         return text;
     }
