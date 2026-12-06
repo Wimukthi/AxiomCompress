@@ -190,8 +190,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
             initial_path = arguments[2];
         } else if (_wcsicmp(first.c_str(), L"--test") == 0 && argument_count > 2) {
             startup.kind = AxiomGuiStartupCommand::Kind::test_archive;
-            startup.paths.emplace_back(arguments[2]);
-            initial_path = arguments[2];
+            for (int index = 2; index < argument_count; ++index) {
+                append_unique_shell_path(startup.paths, arguments[index]);
+            }
         } else {
             initial_path = first;
         }
@@ -202,6 +203,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command) {
         case AxiomGuiStartupCommand::Kind::add_to_archive: channel = L"ShellAdd"; break;
         case AxiomGuiStartupCommand::Kind::extract_here: channel = L"ShellExtractHere"; break;
         case AxiomGuiStartupCommand::Kind::extract_to_folder: channel = L"ShellExtractFolder"; break;
+        case AxiomGuiStartupCommand::Kind::test_archive: channel = L"ShellTest"; break;
         default: break;
     }
     if (channel != nullptr && !coordinate_shell_batch(channel, startup.paths)) {

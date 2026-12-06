@@ -21,6 +21,7 @@ namespace axiom::gui {
 enum class ExtractBatchMode {
     here,        // into the archive's folder
     own_folder,  // into a folder named after the archive
+    test,        // nothing written: each archive is only tested
 };
 
 namespace extract_batch_detail {
@@ -214,6 +215,41 @@ inline std::vector<std::filesystem::path> archive_volume_files(const std::filesy
     return files;
 }
 
+// The archives "each item in its own archive" writes: one per input, in
+// `folder`, named after the input without its extension ("report.docx" ->
+// "report.zip", folder "Photos" -> "Photos.zip"), with " (2)", " (3)" ...
+// added when two inputs share a name or the file already exists.
+inline std::vector<std::filesystem::path> separate_archive_paths(
+    const std::vector<std::filesystem::path>& inputs, const std::filesystem::path& folder,
+    const std::wstring& extension) {
+    using namespace extract_batch_detail;
+    std::vector<std::filesystem::path> result;
+    std::vector<std::wstring> taken;
+    for (const auto& input : inputs) {
+        std::filesystem::path clean = input;
+        while (!clean.empty() && !clean.has_filename() && clean.has_relative_path()) {
+            clean = clean.parent_path();
+        }
+        std::error_code error;
+        const bool directory = std::filesystem::is_directory(input, error);
+        std::wstring name = directory ? clean.filename().wstring() : clean.stem().wstring();
+        if (name.empty()) name = clean.filename().wstring();
+        if (name.empty()) name = L"archive";
+        std::filesystem::path candidate = folder / (name + extension);
+        for (int index = 2;; ++index) {
+            const std::wstring key = lower(candidate.wstring());
+            error.clear();
+            const bool used = std::find(taken.begin(), taken.end(), key) != taken.end() ||
+                              std::filesystem::exists(candidate, error);
+            if (!used || index > 9999) break;
+            candidate = folder / (name + L" (" + std::to_wstring(index) + L")" + extension);
+        }
+        taken.push_back(lower(candidate.wstring()));
+        result.push_back(candidate);
+    }
+    return result;
+}
+
 struct ExtractBatchTarget {
     std::filesystem::path destination;  // what extract_all is given
     std::filesystem::path shown;        // where the files end up, to report
@@ -225,7 +261,7 @@ inline ExtractBatchTarget extract_batch_target(const std::filesystem::path& arch
                                                const std::vector<ArchiveEntry>& entries,
                                                ExtractBatchMode mode) {
     const std::filesystem::path parent = archive.parent_path();
-    if (mode == ExtractBatchMode::here) return {parent, parent};
+    if (mode != ExtractBatchMode::own_folder) return {parent, parent};
     const std::wstring name = archive_folder_name(archive);
     std::error_code error;
     if (single_top_folder_named(entries, name) &&

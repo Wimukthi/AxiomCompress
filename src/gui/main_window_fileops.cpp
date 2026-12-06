@@ -3796,14 +3796,45 @@ void MainWindow::on_compress() {
     const auto sfx_tier =
         axiom::gui::sfx_stub_tier_from_features(pending_archive_features_);
     pending_snapshot_name_.clear();
+    const bool test_after = pending_archive_features_.test_after;
+    std::vector<fs::path> delete_after;
+    if (pending_archive_features_.delete_sources) {
+        if (mapped_inputs.empty()) {
+            delete_after = inputs;
+        } else {
+            for (const auto& input : mapped_inputs) delete_after.push_back(input.source);
+        }
+    }
+    std::vector<fs::path> separate;
+    if (mapped_inputs.empty() &&
+        separate_archives_wanted(pending_archive_features_, inputs.size(),
+                                 !snapshot_name.empty())) {
+        separate = separate_archive_paths(inputs, archive.parent_path(),
+                                          archive.extension().wstring());
+        success = L"Created " + std::to_wstring(separate.size()) + L" archives in: " +
+                  archive.parent_path().wstring();
+    }
     start_operation(std::move(running), std::move(success),
                     [inputs, mapped_inputs, archive, options, mode, comment, set_comment,
+                     test_after, delete_after, separate,
                      repack_after, lock_after, sign_after, signing_key,
                      create_sfx_after, sfx_output, split_after, sfx_config, sfx_tier,
                      snapshot_name, volume_size = *volume_size, recovery_volumes](
                         std::shared_ptr<axiom::OperationControl> operation) mutable {
                         auto run_options = options;
                         run_options.operation = operation;
+                        if (!separate.empty()) {
+                            create_separate_archives(inputs, separate, run_options, comment,
+                                                     set_comment,
+                                                     sign_after ? &signing_key : nullptr,
+                                                     lock_after, test_after,
+                                                     !delete_after.empty());
+                            if (sign_after) {
+                                SecureZeroMemory(signing_key.secret_key.data(),
+                                                 signing_key.secret_key.size());
+                            }
+                            return;
+                        }
                         const auto* provider = axiom::archive_provider_for_path(archive);
                         if (provider == nullptr) {
                             throw std::runtime_error("unsupported archive format");
@@ -3894,6 +3925,10 @@ void MainWindow::on_compress() {
                                 SecureZeroMemory(signing_key.secret_key.data(),
                                                  signing_key.secret_key.size());
                             }
+                            if (test_after) {
+                                test_created_archive(archive, run_options.password,
+                                                     run_options.thread_count, operation);
+                            }
                             if (provider->info().native && split_after) {
                                 const std::uint64_t archive_bytes = fs::file_size(archive);
                                 if (volume_size >= archive_bytes) {
@@ -3951,6 +3986,7 @@ void MainWindow::on_compress() {
                                         archive, remove_error);
                                 }
                             }
+                            recycle_archived_sources(delete_after, run_options, *operation);
                         } catch (...) {
                             if (sign_after) {
                                 SecureZeroMemory(signing_key.secret_key.data(),
@@ -4383,6 +4419,11 @@ void MainWindow::on_extract_multiple_ready(
 }
 
 void MainWindow::on_test() {
+    std::vector<fs::path> selected_archives = selected_filesystem_archives();
+    if (selected_archives.size() > 1) {
+        on_test_multiple(std::move(selected_archives));
+        return;
+    }
     const auto archive = active_archive_path();
     if (!archive) {
         show_app_message(L"Open or select a supported archive first.",
@@ -4426,6 +4467,94 @@ void MainWindow::on_test() {
                             provider->test(archive, run_options);
                         }
                     });
+}
+
+// Several archives selected in a folder: each is tested in turn in one
+// operation, and the result lists the ones that failed.
+void MainWindow::on_test_multiple(std::vector<fs::path> archives) {
+    if (busy_) return;
+    archives = batch_archives(archives);
+    if (archives.empty()) return;
+    set_busy(true);
+    begin_background_ui_task(
+        L"Analyzing selected archives...",
+        [this, archives = std::move(archives)]() mutable {
+            struct Probe {
+                fs::path archive;
+                const axiom::ArchiveProvider* provider = nullptr;
+                bool encrypted = false;
+                std::wstring error;
+            };
+            std::vector<Probe> probes;
+            for (const auto& archive : archives) {
+                Probe probe{archive};
+                try {
+                    probe.provider = axiom::archive_provider_for_path(archive);
+                    if (probe.provider == nullptr) {
+                        probe.error = L"not an archive Axiom can read";
+                    } else {
+                        probe.encrypted = probe.provider->capabilities(archive).encrypted;
+                    }
+                } catch (const std::exception& error) {
+                    probe.error = widen(error.what());
+                }
+                probes.push_back(std::move(probe));
+            }
+            return [this, probes = std::move(probes)]() mutable {
+                set_busy(false);
+                const bool any_encrypted = std::any_of(
+                    probes.begin(), probes.end(), [](const Probe& probe) { return probe.encrypted; });
+                std::string password;
+                if (any_encrypted) {
+                    std::wstring typed;
+                    if (!axiom::gui::show_archive_password_dialog(hwnd_, typed)) return;
+                    password = utf8(typed);
+                    secure_clear(typed);
+                }
+                axiom::DecompressionOptions options;
+                options.thread_count = application_options_.default_thread_count;
+                options.io_buffer_size = configured_io_buffer_size(application_options_);
+                const std::size_t count = probes.size();
+                start_operation(
+                    L"Testing " + std::to_wstring(count) + L" archives...",
+                    L"All " + std::to_wstring(count) + L" archives passed their integrity test.",
+                    [probes = std::move(probes), options, password = std::move(password)](
+                        std::shared_ptr<axiom::OperationControl> operation) mutable {
+                        std::vector<std::string> failures;
+                        for (const auto& probe : probes) {
+                            operation->checkpoint();
+                            const std::string name =
+                                axiom::core::path_to_utf8(probe.archive.filename());
+                            if (!probe.error.empty()) {
+                                failures.push_back(name + ": " + utf8(probe.error));
+                                continue;
+                            }
+                            auto run_options = options;
+                            run_options.operation = operation;
+                            if (probe.encrypted) run_options.password = password;
+                            try {
+                                probe.provider->test(probe.archive, run_options);
+                            } catch (const axiom::OperationCancelled&) {
+                                throw;
+                            } catch (const std::exception& error) {
+                                failures.push_back(name + ": " + error.what());
+                            }
+                        }
+                        secure_clear(password);
+                        if (failures.empty()) return;
+                        std::string message = std::to_string(failures.size()) + " of " +
+                                              std::to_string(probes.size()) +
+                                              " archives failed their integrity test:";
+                        for (std::size_t index = 0; index < failures.size() && index < 12; ++index) {
+                            message += "\n" + failures[index];
+                        }
+                        if (failures.size() > 12) {
+                            message += "\n...and " + std::to_string(failures.size() - 12) + " more.";
+                        }
+                        throw std::runtime_error(message);
+                    });
+            };
+        });
 }
 
 void MainWindow::on_operation_done(LPARAM lparam) {

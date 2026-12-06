@@ -836,6 +836,90 @@ void extract_archive_part(const axiom::ArchiveProvider* provider, const fs::path
     }
 }
 
+void test_created_archive(const fs::path& archive, const std::string& password,
+                          std::size_t thread_count,
+                          const std::shared_ptr<axiom::OperationControl>& operation) {
+    const auto* provider = axiom::archive_provider_for_path(archive);
+    if (provider == nullptr) throw std::runtime_error("cannot test the new archive: unknown format");
+    axiom::DecompressionOptions options;
+    options.thread_count = thread_count;
+    options.password = password;
+    options.operation = operation;
+    try {
+        provider->test(archive, options);
+    } catch (const axiom::OperationCancelled&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw std::runtime_error(std::string("the new archive failed its test: ") + error.what());
+    }
+}
+
+void create_separate_archives(const std::vector<fs::path>& inputs,
+                              const std::vector<fs::path>& archives,
+                              const axiom::CompressionOptions& options,
+                              const std::string& comment, bool set_comment,
+                              const axiom::ArchiveSigningKey* signing_key, bool lock_after,
+                              bool test_after, bool delete_sources) {
+    const auto& operation = options.operation;
+    std::vector<std::string> failures;
+    for (std::size_t index = 0; index < inputs.size() && index < archives.size(); ++index) {
+        if (operation) operation->checkpoint();
+        const fs::path& archive = archives[index];
+        try {
+            const auto* provider = axiom::archive_provider_for_path(archive);
+            if (provider == nullptr) throw std::runtime_error("unsupported archive format");
+            provider->create({inputs[index]}, archive, options);
+            if (provider->info().native) {
+                if (set_comment) axiom::set_archive_comment(archive, comment, options);
+                if (signing_key != nullptr) axiom::sign_archive(archive, *signing_key, options);
+                if (lock_after) axiom::lock_archive(archive, options);
+            }
+            if (test_after) {
+                test_created_archive(archive, options.password, options.thread_count, operation);
+            }
+        } catch (const axiom::OperationCancelled&) {
+            throw;
+        } catch (const std::exception& error) {
+            std::error_code remove_error;
+            fs::remove(archive, remove_error);
+            failures.push_back(core::path_to_utf8(inputs[index].filename()) + ": " + error.what());
+        }
+    }
+    if (!failures.empty()) {
+        std::string message = failures.size() == 1
+            ? "could not archive " + failures.front()
+            : "could not archive " + std::to_string(failures.size()) + " of " +
+                  std::to_string(inputs.size()) + " items:";
+        if (failures.size() > 1) {
+            for (std::size_t index = 0; index < failures.size() && index < 10; ++index) {
+                message += "\n" + failures[index];
+            }
+        }
+        throw std::runtime_error(message);
+    }
+    if (delete_sources && operation) recycle_archived_sources(inputs, options, *operation);
+}
+
+void recycle_archived_sources(const std::vector<fs::path>& sources,
+                              const axiom::CompressionOptions& options,
+                              const axiom::OperationControl& operation) {
+    if (sources.empty()) return;
+    const auto keep = [&](const char* why) {
+        operation.add_warning({"the added files", why});
+    };
+    if (!options.exclude_patterns.empty() || !options.include_patterns.empty()) {
+        keep("were kept, not deleted: Leave out or Only include left some of them out of the archive");
+        return;
+    }
+    if (!operation.warnings().empty()) {
+        keep("were kept, not deleted, because of the warnings above");
+        return;
+    }
+    if (!move_to_recycle_bin(sources)) {
+        keep("could not all be moved to the Recycle Bin");
+    }
+}
+
 bool move_to_recycle_bin(const std::vector<fs::path>& paths) {
     if (paths.empty()) return true;
     // IFileOperation wants a single-threaded apartment of its own on a worker.

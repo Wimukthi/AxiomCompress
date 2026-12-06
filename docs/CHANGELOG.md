@@ -34,6 +34,12 @@ Entries are condensed from the
 - **Delete the archive after extracting** in the Extract dialog moves the
   archive, with every volume of a multi-volume set, to the Recycle Bin once
   extraction succeeds.
+- The Add dialog can **test the archive after creating it**, **delete the files
+  after archiving** (to the Recycle Bin, only after a clean success, and never
+  when patterns left files out), and **put each item in its own archive**.
+- **Test** takes several archives at once, from a folder in Axiom or from
+  Explorer's **Test with Axiom**, and reports which failed. Explorer's Test no
+  longer opens the main window.
 
 ## [0.17.5.0] - 2026-11-24
 

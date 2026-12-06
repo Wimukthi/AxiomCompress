@@ -329,6 +329,34 @@ void extract_archive_part(const axiom::ArchiveProvider* provider, const fs::path
                           bool has_recovery_record);
 // Moves files to the Recycle Bin from any thread; false if Windows refused.
 bool move_to_recycle_bin(const std::vector<fs::path>& paths);
+// Reads a newly written archive back and checks every entry; throws if not.
+void test_created_archive(const fs::path& archive, const std::string& password,
+                          std::size_t thread_count,
+                          const std::shared_ptr<axiom::OperationControl>& operation);
+// After a successful add: the inputs to the Recycle Bin, unless patterns left
+// files out of them or the operation warned about anything (a skipped file
+// would be lost), in which case they are kept and a warning says why.
+// "Each item in its own archive": archives[i] from inputs[i], each finished
+// with the comment, signature and lock asked for, and tested when asked. An
+// item that fails is reported and the rest go on; the sources are recycled
+// only if every archive was written.
+// Whether "each item in its own archive" applies: asked for, several inputs,
+// a new archive, and no self-extracting, split or snapshot output.
+inline bool separate_archives_wanted(const axiom::gui::ArchiveFeatureOptions& features,
+                                     std::size_t input_count, bool snapshot) {
+    const bool split = features.volume_size.find_first_not_of(L" \t0") != std::wstring::npos;
+    return features.separate_archives && input_count > 1 && !snapshot && !split &&
+           !features.create_sfx && features.update_mode == ArchiveUpdateMode::create_new;
+}
+void create_separate_archives(const std::vector<fs::path>& inputs,
+                              const std::vector<fs::path>& archives,
+                              const axiom::CompressionOptions& options,
+                              const std::string& comment, bool set_comment,
+                              const axiom::ArchiveSigningKey* signing_key, bool lock_after,
+                              bool test_after, bool delete_sources);
+void recycle_archived_sources(const std::vector<fs::path>& sources,
+                              const axiom::CompressionOptions& options,
+                              const axiom::OperationControl& operation);
 bool set_registry_string(HKEY root, const std::wstring& subkey,
                          const wchar_t* name, const std::wstring& value);
 std::wstring registry_string(HKEY root, const std::wstring& subkey, const wchar_t* name);
@@ -1488,6 +1516,7 @@ private:
         std::vector<const axiom::ArchiveProvider*> providers,
         std::vector<axiom::gui::ArchiveCapabilities> capabilities);
     void on_test();
+    void on_test_multiple(std::vector<fs::path> archives);
     void on_operation_done(LPARAM lparam);
     LRESULT handle_message(UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -1785,4 +1814,6 @@ int run_quick_extract_archive(HINSTANCE instance, const std::wstring& path);
 // Explorer's "Extract here" (own_folder false) and "Extract to its own folder".
 int run_quick_extract_batch(HINSTANCE instance, const std::vector<std::wstring>& paths,
                             bool own_folder);
+// Explorer's "Test": every selected archive in one operation, with a summary.
+int run_quick_test_batch(HINSTANCE instance, const std::vector<std::wstring>& paths);
 }  // namespace axiom::gui

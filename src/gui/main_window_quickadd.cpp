@@ -592,16 +592,37 @@ private:
             axiom::gui::sfx_config_from_features(dialog_options.features));
         const auto sfx_tier =
             axiom::gui::sfx_stub_tier_from_features(dialog_options.features);
+        const bool test_after = dialog_options.features.test_after;
+        const bool delete_sources = dialog_options.features.delete_sources;
+        std::vector<fs::path> separate;
+        if (separate_archives_wanted(dialog_options.features, inputs.size(),
+                                     dialog_options.snapshot_repository)) {
+            separate = separate_archive_paths(inputs, archive.parent_path(),
+                                              archive.extension().wstring());
+            success = L"Created " + std::to_wstring(separate.size()) + L" archives in: " +
+                      archive.parent_path().wstring();
+        }
         const bool started = operation_runner_.start(
             hwnd_, kOperationDoneMessage,
             running, success,
             [inputs, archive, options, mode, comment, set_comment,
              repack_after, lock_after, sign_after, signing_key,
              create_sfx_after, sfx_output, split_after, sfx_config, sfx_tier,
-             volume_size = *volume_size, recovery_volumes](
+             volume_size = *volume_size, recovery_volumes,
+             test_after, delete_sources, separate](
                 std::shared_ptr<axiom::OperationControl> operation) mutable {
                 auto run_options = options;
                 run_options.operation = operation;
+                if (!separate.empty()) {
+                    create_separate_archives(inputs, separate, run_options, comment, set_comment,
+                                             sign_after ? &signing_key : nullptr, lock_after,
+                                             test_after, delete_sources);
+                    if (sign_after) {
+                        SecureZeroMemory(signing_key.secret_key.data(),
+                                         signing_key.secret_key.size());
+                    }
+                    return;
+                }
                 const auto* provider = axiom::archive_provider_for_path(archive);
                 if (provider == nullptr) {
                     throw std::runtime_error("unsupported archive format");
@@ -647,6 +668,10 @@ private:
                     }
                     if (provider->info().native && lock_after) {
                         axiom::lock_archive(archive, run_options);
+                    }
+                    if (test_after) {
+                        test_created_archive(archive, run_options.password,
+                                             run_options.thread_count, operation);
                     }
                     if (provider->info().native && split_after) {
                         const std::uint64_t archive_bytes = fs::file_size(archive);
@@ -704,6 +729,7 @@ private:
                                 archive, remove_error);
                         }
                     }
+                    if (delete_sources) recycle_archived_sources(inputs, run_options, *operation);
                 } catch (...) {
                     if (create_sfx_after &&
                         mode == axiom::gui::ArchiveUpdateMode::create_new) {
@@ -1130,9 +1156,12 @@ private:
         auto failure_list = std::make_shared<std::vector<std::wstring>>(std::move(failures));
         batch_failures_ = failure_list;
 
+        const bool testing = mode == ExtractBatchMode::test;
+        tested_count_ = usable.size();
+        const std::wstring verb = testing ? L"Testing " : L"Extracting ";
         const std::wstring title = usable.size() == 1
-            ? std::wstring(L"Extracting archive")
-            : L"Extracting " + std::to_wstring(usable.size()) + L" archives";
+            ? verb + L"archive"
+            : verb + std::to_wstring(usable.size()) + L" archives";
         if (!operation_window_.create(
                 hwnd_, instance_, title, usable.front().archive,
                 make_operation_window_theme(theme_),
@@ -1168,6 +1197,26 @@ private:
                         if (verify_signature && live.authenticity) {
                             check_archive_signature(item.archive, run_options.password,
                                                     trusted_keys_folder);
+                        }
+                        if (mode == ExtractBatchMode::test) {
+                            axiom::DecompressionOptions test_options;
+                            test_options.thread_count = run_options.thread_count;
+                            test_options.io_buffer_size = run_options.io_buffer_size;
+                            test_options.password = run_options.password;
+                            test_options.operation = operation;
+                            try {
+                                item.provider->test(item.archive, test_options);
+                            } catch (const axiom::FormatError&) {
+                                if (!live.recovery_records ||
+                                    !axiom::repair_archive(item.archive, operation)) {
+                                    throw;
+                                }
+                                item.provider->test(item.archive, test_options);
+                                operation->add_warning(
+                                    {utf8(item.archive.filename().wstring()),
+                                     "was damaged and has been repaired from its recovery record"});
+                            }
+                            continue;
                         }
                         const auto entries = item.provider->list(item.archive, run_options.password);
                         const auto target = extract_batch_target(item.archive, entries, mode);
@@ -1214,9 +1263,18 @@ private:
     void show_failures(const std::vector<std::wstring>& failures,
                        std::wstring_view also = {}) const {
         if (failures.empty()) return;
-        std::wstring message = failures.size() == 1
-            ? std::wstring(L"Could not extract ")
-            : L"Could not extract " + std::to_wstring(failures.size()) + L" archives:\n\n";
+        const bool testing = batch_ && *batch_ == ExtractBatchMode::test;
+        std::wstring message;
+        if (testing) {
+            message = failures.size() == 1 && tested_count_ <= 1
+                ? std::wstring(L"The archive failed its test: ")
+                : std::to_wstring(failures.size()) + L" of " + std::to_wstring(tested_count_) +
+                      L" archives failed their test:\n\n";
+        } else {
+            message = failures.size() == 1
+                ? std::wstring(L"Could not extract ")
+                : L"Could not extract " + std::to_wstring(failures.size()) + L" archives:\n\n";
+        }
         constexpr std::size_t kShown = 12;
         for (std::size_t index = 0; index < failures.size() && index < kShown; ++index) {
             if (index != 0) message += L"\n";
@@ -1285,6 +1343,13 @@ private:
                              L"Axiom error");
             } else if (!warnings.empty()) {
                 show_message(warnings, axiom::gui::MessageDialogIcon::warning, L"Axiom");
+            } else if (result && result->ok && *batch_ == ExtractBatchMode::test) {
+                // A test that says nothing has not told anyone anything.
+                show_message(tested_count_ == 1
+                                 ? std::wstring(L"Archive integrity test passed.")
+                                 : L"All " + std::to_wstring(tested_count_) +
+                                       L" archives passed their integrity test.",
+                             axiom::gui::MessageDialogIcon::information, L"Axiom");
             }
             DestroyWindow(hwnd_);
             return;
@@ -1307,6 +1372,7 @@ private:
     std::vector<fs::path> archives_;
     std::optional<ExtractBatchMode> batch_;
     std::shared_ptr<std::vector<std::wstring>> batch_failures_;
+    std::size_t tested_count_ = 0;
     axiom::gui::OperationRunner operation_runner_;
     axiom::gui::OperationProgressWindow operation_window_;
     DWORD previous_priority_class_ = 0;
@@ -1341,6 +1407,15 @@ int run_quick_extract_batch(HINSTANCE instance, const std::vector<std::wstring>&
     QuickExtractController controller;
     return controller.run(instance, std::move(archives),
                           own_folder ? ExtractBatchMode::own_folder : ExtractBatchMode::here);
+}
+
+int run_quick_test_batch(HINSTANCE instance, const std::vector<std::wstring>& paths) {
+    std::vector<fs::path> archives;
+    for (const auto& path : paths) {
+        if (!path.empty()) archives.emplace_back(path);
+    }
+    QuickExtractController controller;
+    return controller.run(instance, std::move(archives), ExtractBatchMode::test);
 }
 
 

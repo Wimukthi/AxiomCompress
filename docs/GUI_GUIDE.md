@@ -389,7 +389,7 @@ are listed down the left side:
 | Page | What you set there |
 |---|---|
 | Compression | Method, level, dictionary and word size, solid block size, threads, threading model |
-| General | Update mode, files to leave out or only include, archive comment, permanent lock, repack after update, metadata notes |
+| General | Update mode, files to leave out or only include, archive comment, permanent lock, repack after update, test after creating, delete the files after archiving, one archive per item, metadata notes |
 | Security | Password, filename encryption, show-password toggle, archive signing |
 | Recovery & volumes | Recovery record percentage, split volume size, recovery volumes |
 | SFX | Whether to produce a self-extracting `.exe`, and what it does when run |
@@ -434,6 +434,17 @@ further changes** is permanent; leave it off for an archive you will update.
 **Repack affected solid runs after updating**, when available, removes
 superseded data through an additional archive pass. The metadata notes describe
 automatic capture rather than offering switches for every metadata kind.
+
+**Test the archive after creating it** reads the finished archive back and
+checks every entry before success is reported. **Delete the files after
+archiving** moves the added files and folders to the Recycle Bin, but only
+once the archive is written (and tested, if chosen) without an error or a
+warning; it keeps them when **Leave out** or **Only include** is used, since
+those folders would hold files the archive does not. **Put each item in its own
+archive**, with several items selected, creates one archive per item in the
+output path's folder and format, named after the item (`report.docx` into
+`report.zip`, `report (2).zip` when a name is taken); it does not combine with
+self-extracting or split output.
 
 ### Choosing a method and level
 
@@ -563,14 +574,16 @@ volumes](#splitting-and-joining-volumes) to split an archive you already have.
 
 ![Extract archive with destination, thread count, overwrite, and timestamp choices](images/axiom-extract.png)
 
-Open or select an archive and press **Extract**, or `Ctrl+E`, to restore the
-whole archive. The Extract command does not limit the operation to the selected
-rows or current archive subfolder.
+Open or select an archive and press **Extract**, or `Ctrl+E`. When you are
+browsing inside the archive, **Files to extract** offers the whole archive, the
+selected items (chosen when anything is selected), or everything in the folder
+on screen. Selected items and a folder's contents land directly in the
+destination, without the archive folders above them: `docs/guide.pdf` selected
+in `docs` becomes `guide.pdf` in the destination, as in 7-Zip and WinRAR.
 
-To recover only selected files or folders, drag those entries into Explorer, or
-**Copy** them and paste them into a destination folder. Selecting a folder
-includes everything inside it. Opening an individual entry also uses selective
-extraction to prepare its temporary copy.
+You can also drag entries into Explorer, or **Copy** them and paste them into a
+folder. Selecting a folder includes everything inside it. Opening an individual
+entry also uses selective extraction to prepare its temporary copy.
 
 In **Extract archive**, review these controls and choose **OK** to start:
 
@@ -580,6 +593,7 @@ In **Extract archive**, review these controls and choose **OK** to start:
 | Threads | A count up to the available logical processors; 0 uses all processors |
 | Overwrite existing files | Permit replacement of paths already at the destination |
 | Restore modified times | Apply the recorded last-modified timestamps |
+| Delete the archive after extracting | Move the archive, with every volume of a multi-volume set, to the Recycle Bin once everything is extracted without an error |
 
 **Cancel** leaves the destination untouched. An encrypted archive can first show
 **Archive password**: enter its password, optionally use **Show password**, then
@@ -666,7 +680,10 @@ Add or change a recovery record from the **Archive** menu, or on the **Recovery
 
 Choose **Archive > Test archive** (`Ctrl+T`) to check the open or selected
 archive, then read the result message. Testing verifies stored data without
-extracting files. An encrypted archive may ask for its password.
+extracting files. An encrypted archive may ask for its password. Select several
+archives in a folder, or in Explorer with **Test with Axiom**, to test them all
+in one operation: the result says whether all passed and lists any that failed,
+and a multi-volume set is tested once.
 
 To change an existing AXAR's recovery data, choose **Archive > Recovery
 record...**. The input dialog shows the current percentage, shard counts, and

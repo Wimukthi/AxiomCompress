@@ -29,6 +29,13 @@ struct ArchiveFeatureOptions {
     bool quick_open = true;
     bool lock_archive = false;
     bool repack_after_update = false;
+    // After the archive is written without an error: test it, then move the
+    // added files and folders to the Recycle Bin.
+    bool test_after = false;
+    bool delete_sources = false;
+    // Create one archive per input, named after it, in the chosen archive's
+    // folder and format, instead of one archive holding them all.
+    bool separate_archives = false;
     std::wstring comment;
     // Wildcard patterns separated by ';' or line breaks; see
     // core/input_filter.hpp. Transient, like the comment.

@@ -94,6 +94,9 @@ constexpr int kDedupAverageChunk = 2162;
 constexpr int kDedupMaxChunk = 2163;
 constexpr int kExcludePatterns = 2164;
 constexpr int kIncludePatterns = 2165;
+constexpr int kTestAfter = 2166;
+constexpr int kDeleteSources = 2167;
+constexpr int kSeparateArchives = 2168;
 constexpr int kSettingsTabs = 2200;
 constexpr int kSettingsTabBase = 2210;
 constexpr int kThemeMode = 2230;
@@ -3552,6 +3555,11 @@ private:
                                       L"Lock archive against further changes");
         repack_after_update_ = page_checkbox(
             1, kRepackAfterUpdate, L"Repack affected solid runs after updating");
+        test_after_ = page_checkbox(1, kTestAfter, L"Test the archive after creating it");
+        delete_sources_ = page_checkbox(1, kDeleteSources,
+                                        L"Delete the files after archiving");
+        separate_archives_ = page_checkbox(1, kSeparateArchives,
+                                           L"Put each item in its own archive");
         metadata_heading_ = page_label(1, L"Metadata and links");
         metadata_info_ = page_label(
             1,
@@ -3738,6 +3746,15 @@ private:
                            L"Unsigned integer from 0 through the available logical processor count. Zero uses all processors.");
         add_dialog_tooltip(tooltip_, comment_edit_,
                            L"Unicode text stored as the archive comment.");
+        add_dialog_tooltip(
+            tooltip_, test_after_,
+            L"Read the finished archive back and check every entry before reporting success.");
+        add_dialog_tooltip(
+            tooltip_, separate_archives_,
+            L"Create one archive for each selected file or folder, named after it, in the output path's folder and format. Not with self-extracting or split output.");
+        add_dialog_tooltip(
+            tooltip_, delete_sources_,
+            L"Once the archive is written (and tested, if chosen) without an error or warning, move the added files and folders to the Recycle Bin. Kept when Leave out or Only include is used, since the folders would hold files that are not in the archive."); 
         add_dialog_tooltip(
             tooltip_, exclude_edit_,
             L"Files and folders to leave out, separated by semicolons. A name such as *.tmp or node_modules matches at any depth; a path such as src/build matches from any folder; a trailing slash (cache/) matches folders only. A synchronize also removes matching entries from the archive.");
@@ -5409,6 +5426,18 @@ private:
                     move_page_control(repack_after_update_, value_x, y,
                                       std::max(scale(160), content_width - value_x),
                                       row, scroll_offset);
+                    y += row + scale(4);
+                    move_page_control(test_after_, value_x, y,
+                                      std::max(scale(160), content_width - value_x),
+                                      row, scroll_offset);
+                    y += row + scale(4);
+                    move_page_control(delete_sources_, value_x, y,
+                                      std::max(scale(160), content_width - value_x),
+                                      row, scroll_offset);
+                    y += row + scale(4);
+                    move_page_control(separate_archives_, value_x, y,
+                                      std::max(scale(160), content_width - value_x),
+                                      row, scroll_offset);
                     y += row + scale(12);
                     move_page_control(metadata_heading_, 0, y, content_width,
                                       row, scroll_offset);
@@ -6356,6 +6385,9 @@ private:
         EnableWindow(lock_archive_,
                      available.lock && !create_options.snapshot_repository);
         EnableWindow(repack_after_update_, available.update && updating);
+        EnableWindow(separate_archives_,
+                     input_count > 1 && !updating && !create_options.snapshot_repository &&
+                     !create_options.existing_archive);
 
         const bool can_select_dedup = native && !updating &&
             !create_options.existing_archive && !create_options.snapshot_repository;
@@ -7787,6 +7819,9 @@ private:
             case kAutomaticUpdateChecks: return application_options.automatic_update_checks;
             case kVerboseLogging: return application_options.verbose_logging;
             case kLockArchive: return create_options.features.lock_archive;
+            case kTestAfter: return create_options.features.test_after;
+            case kDeleteSources: return create_options.features.delete_sources;
+            case kSeparateArchives: return create_options.features.separate_archives;
             case kRepackAfterUpdate: return create_options.features.repack_after_update;
             case kContentDedup: return create_options.features.enable_content_dedup;
             case kEncryptData: return create_options.features.encrypt_data;
@@ -7937,6 +7972,16 @@ private:
             case kLockArchive:
                 create_options.features.lock_archive = !create_options.features.lock_archive;
                 break;
+            case kTestAfter:
+                create_options.features.test_after = !create_options.features.test_after;
+                break;
+            case kDeleteSources:
+                create_options.features.delete_sources = !create_options.features.delete_sources;
+                break;
+            case kSeparateArchives:
+                create_options.features.separate_archives =
+                    !create_options.features.separate_archives;
+                break;
             case kRepackAfterUpdate:
                 create_options.features.repack_after_update =
                     !create_options.features.repack_after_update;
@@ -8037,6 +8082,9 @@ private:
             case kAutomaticUpdateChecks:
             case kVerboseLogging:
             case kLockArchive:
+            case kTestAfter:
+            case kDeleteSources:
+            case kSeparateArchives:
             case kRepackAfterUpdate:
             case kContentDedup:
             case kEncryptData:
@@ -8482,6 +8530,9 @@ private:
                     case kConfirmDelete: toggle(kConfirmDelete, confirm_delete_); return 0;
                     case kShowHidden: toggle(kShowHidden, show_hidden_); return 0;
                     case kLockArchive: toggle(kLockArchive, lock_archive_); return 0;
+                    case kTestAfter: toggle(kTestAfter, test_after_); return 0;
+                    case kDeleteSources: toggle(kDeleteSources, delete_sources_); return 0;
+                    case kSeparateArchives: toggle(kSeparateArchives, separate_archives_); return 0;
                     case kRepackAfterUpdate:
                         toggle(kRepackAfterUpdate, repack_after_update_); return 0;
                     case kContentDedup:
@@ -8585,6 +8636,9 @@ private:
     HWND include_edit_ = nullptr;
     HWND comment_edit_ = nullptr;
     HWND lock_archive_ = nullptr;
+    HWND test_after_ = nullptr;
+    HWND delete_sources_ = nullptr;
+    HWND separate_archives_ = nullptr;
     HWND repack_after_update_ = nullptr;
     HWND metadata_heading_ = nullptr;
     HWND metadata_info_ = nullptr;

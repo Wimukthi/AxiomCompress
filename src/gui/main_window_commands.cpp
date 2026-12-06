@@ -1733,8 +1733,8 @@ void MainWindow::apply_shell_integration() const {
     if (application_options_.context_test) {
         apply_shell_subcommand(archive_subcommands, L"030Test",
                                L"Test with Axiom",
-                               quoted_executable_command(executable, L"--test \"%1\""),
-                               kArchiveIconIndex);
+                               quoted_executable_command(executable, L"--test \"%1\" %*"),
+                               kArchiveIconIndex, L"Player");
     }
     if (archive_commands && application_options_.context_add) {
         apply_shell_subcommand(archive_subcommands, L"100Add",

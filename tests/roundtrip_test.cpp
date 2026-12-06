@@ -9685,6 +9685,33 @@ void test_extract_batch_rules() {
     fs::remove_all(root);
 }
 
+void test_separate_archive_paths() {
+    const auto root = make_temp_dir();
+    fs::create_directories(root / "Photos");
+    write_all(root / "report.docx", bytes_from_string("r"));
+    write_all(root / "report.txt", bytes_from_string("r"));
+    write_all(root / "notes.zip", bytes_from_string("existing"));
+    write_all(root / "notes", bytes_from_string("n"));
+    const auto paths = axiom::gui::separate_archive_paths(
+        {root / "Photos", root / "report.docx", root / "report.txt", root / "notes"}, root, L".zip");
+    AXIOM_CHECK(paths.size() == 4);
+    AXIOM_CHECK(paths[0] == root / "Photos.zip");
+    AXIOM_CHECK(paths[1] == root / "report.zip");
+    AXIOM_CHECK(paths[2] == root / "report (2).zip");
+    AXIOM_CHECK(paths[3] == root / "notes (2).zip");
+
+    write_all(root / "set.part1.rar", bytes_from_string("1"));
+    write_all(root / "set.part2.rar", bytes_from_string("2"));
+    write_all(root / "set.part3.rar", bytes_from_string("3"));
+    write_all(root / "other.part1.rar", bytes_from_string("o"));
+    const auto volumes = axiom::gui::archive_volume_files(root / "set.part1.rar");
+    const std::vector<fs::path> expected_volumes = {root / "set.part1.rar", root / "set.part2.rar",
+                                                    root / "set.part3.rar"};
+    AXIOM_CHECK(volumes == expected_volumes);
+    AXIOM_CHECK(axiom::gui::archive_volume_files(root / "notes.zip").size() == 1);
+    fs::remove_all(root);
+}
+
 void test_archive_update_plan_model() {
     const auto root = make_temp_dir();
     const auto source = root / "source";
@@ -9805,6 +9832,7 @@ constexpr RegisteredTest kTests[] = {
     {"input_filter_patterns", test_input_filter_patterns},
     {"archive_exclude_include", test_archive_exclude_include},
     {"extract_batch_rules", test_extract_batch_rules},
+    {"separate_archive_paths", test_separate_archive_paths},
     {"compression_level_presets", test_compression_level_presets},
     {"swarm_extended_levels", test_swarm_extended_levels},
     {"reversible_transforms_and_v7", test_reversible_transforms_and_v7},
