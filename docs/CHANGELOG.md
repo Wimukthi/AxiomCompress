@@ -14,6 +14,13 @@ Entries are condensed from the
 
 ## [Unreleased]
 
+## [0.18.0.0] - 2026-12-06
+
+Axiom can leave files out when adding, extract straight from Explorer without a
+dialog, extract just part of an archive, and tidy up after itself by testing new
+archives and recycling the files it has finished with. The archive format and
+the archives Axiom writes are unchanged.
+
 ### Added
 
 - Leave files out when adding. `axiomc a`, `u`, `f` and `s` take `--exclude`
@@ -1263,7 +1270,8 @@ First published release: the Inno Setup installer and portable zip, carrying
 update/repair/remove maintenance handling, and dynamic light/dark setup
 styling.
 
-[Unreleased]: https://github.com/Wimukthi/AxiomCompress/compare/0.17.5.0...HEAD
+[Unreleased]: https://github.com/Wimukthi/AxiomCompress/compare/0.18.0.0...HEAD
+[0.18.0.0]: https://github.com/Wimukthi/AxiomCompress/releases/tag/0.18.0.0
 [0.17.5.0]: https://github.com/Wimukthi/AxiomCompress/releases/tag/0.17.5.0
 [0.17.4.0]: https://github.com/Wimukthi/AxiomCompress/releases/tag/0.17.4.0
 [0.17.3.0]: https://github.com/Wimukthi/AxiomCompress/releases/tag/0.17.3.0
