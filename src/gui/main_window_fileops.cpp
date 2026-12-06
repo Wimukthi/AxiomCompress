@@ -2513,8 +2513,10 @@ void MainWindow::queue_archive_update_preview(
                 }
                 auto entries = provider->list(archive, password);
                 secure_clear(password);
+                axiom::CompressionOptions patterns;
+                axiom::gui::apply_input_patterns(features, patterns);
                 result.plan = axiom::gui::build_archive_update_plan(
-                    inputs, entries, mode, format, archive);
+                    inputs, entries, mode, format, archive, patterns);
                 add_selected_archive_effects(*result.plan, features);
             } catch (const std::exception& error) {
                 secure_clear(password);
@@ -3627,6 +3629,7 @@ void MainWindow::on_compress() {
             L"Create snapshot repository");
         return;
     }
+    axiom::gui::apply_input_patterns(pending_archive_features_, options);
     axiom::gui::apply_content_dedup_options(
         pending_archive_features_,
         output_format == axiom::ArchiveFormat::axar &&

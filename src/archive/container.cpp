@@ -1,6 +1,7 @@
 #include "axiom/archive.hpp"
 
 #include "archive/container_internal.hpp"
+#include "core/input_filter.hpp"
 #include "archive/decoded_block_budget.hpp"
 #include "archive/sfx_image.hpp"
 #include "codec/block.hpp"
@@ -1583,8 +1584,41 @@ std::uint16_t archive_header_version(const std::vector<EntryRec>& entries,
 
 // ScanItem and the scanning helpers are shared with the other archive TUs via
 // container_internal.hpp.
-void scan_input(const fs::path& input, std::vector<ScanItem>& items) {
+namespace {
+
+// Drop what include patterns leave out from the items one input added, from
+// `first` on: files that match none, and folders left holding nothing kept.
+void apply_include_patterns(std::vector<ScanItem>& items, std::size_t first,
+                            const core::InputFilter& filter) {
+    if (!filter.has_includes() || first >= items.size()) return;
+    std::unordered_set<std::string> holding;
+    for (std::size_t k = first; k < items.size(); ++k) {
+        const ScanItem& item = items[k];
+        if (item.is_directory || !filter.included(item.archive_path)) continue;
+        for (std::size_t slash = item.archive_path.find('/'); slash != std::string::npos;
+             slash = item.archive_path.find('/', slash + 1)) {
+            holding.insert(item.archive_path.substr(0, slash));
+        }
+    }
+    const auto end = std::remove_if(
+        items.begin() + static_cast<std::ptrdiff_t>(first), items.end(), [&](const ScanItem& item) {
+            return item.is_directory ? !holding.contains(item.archive_path)
+                                     : !filter.included(item.archive_path);
+        });
+    items.erase(end, items.end());
+}
+
+core::InputFilter input_filter_for(const CompressionOptions& options) {
+    return core::InputFilter(options.include_patterns, options.exclude_patterns);
+}
+
+}  // namespace
+
+void scan_input(const fs::path& input, std::vector<ScanItem>& items,
+                const CompressionOptions& options) {
     std::error_code ec;
+    const core::InputFilter filter = input_filter_for(options);
+    const std::size_t first = items.size();
 
     const fs::path base = input.has_parent_path() ? input.parent_path() : fs::path(".");
     auto relative_path = [&](const fs::path& path) {
@@ -1623,8 +1657,11 @@ void scan_input(const fs::path& input, std::vector<ScanItem>& items) {
         throw std::runtime_error("input does not exist: " + core::path_to_utf8(input));
     }
 
+    if (filter.excluded(relative_path(input), fs::is_directory(input, ec))) return;
+
     if (fs::is_regular_file(input, ec)) {
         items.push_back({input, relative_path(input), false});
+        apply_include_patterns(items, first, filter);
         return;
     }
 
@@ -1654,7 +1691,12 @@ void scan_input(const fs::path& input, std::vector<ScanItem>& items) {
                     break;
                 }
             }
-        }, walk_error);
+        }, walk_error, [&](const core::SourceEntry& entry) {
+            return filter.active() &&
+                   filter.excluded(relative_path(entry.path),
+                                   entry.kind == core::SourceEntryKind::directory);
+        });
+        apply_include_patterns(items, first, filter);
         return;
     }
 
@@ -1662,10 +1704,13 @@ void scan_input(const fs::path& input, std::vector<ScanItem>& items) {
 }
 
 void scan_input_at(const ArchiveInput& input, std::vector<ScanItem>& items,
-                   const std::shared_ptr<OperationControl>& operation) {
+                   const std::shared_ptr<OperationControl>& operation,
+                   const CompressionOptions& options) {
     const std::string destination =
         normalize_archive_path(input.destination_path, "archive destination");
     std::error_code ec;
+    const core::InputFilter filter = input_filter_for(options);
+    const std::size_t first = items.size();
     auto archive_path_for = [&](const fs::path& path) {
         if (path == input.source) {
             return destination;
@@ -1708,8 +1753,10 @@ void scan_input_at(const ArchiveInput& input, std::vector<ScanItem>& items,
         throw std::runtime_error("input does not exist: " +
                                  core::path_to_utf8(input.source));
     }
+    if (filter.excluded(destination, fs::is_directory(status))) return;
     if (fs::is_regular_file(status)) {
         items.push_back({input.source, destination, false});
+        apply_include_patterns(items, first, filter);
         return;
     }
     if (!fs::is_directory(status)) {
@@ -1745,7 +1792,12 @@ void scan_input_at(const ArchiveInput& input, std::vector<ScanItem>& items,
                 operation, OperationStage::scanning, 0, 0, items.size(), 0,
                 core::path_to_utf8(entry.path));
         }
-    }, walk_error);
+    }, walk_error, [&](const core::SourceEntry& entry) {
+        return filter.active() &&
+               filter.excluded(archive_path_for(entry.path),
+                               entry.kind == core::SourceEntryKind::directory);
+    });
+    apply_include_patterns(items, first, filter);
     if (walk_error) {
         throw std::runtime_error("failed while scanning input: " +
                                  core::path_to_utf8(input.source));
@@ -9047,7 +9099,7 @@ void create_chunked_archive_impl(
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
 
@@ -9152,7 +9204,7 @@ void create_archive(const std::vector<std::filesystem::path>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
 
@@ -9263,7 +9315,7 @@ void add_archive_snapshot(
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
 
@@ -9659,7 +9711,7 @@ void create_archive_to_stream(
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
 
@@ -9746,7 +9798,7 @@ void add_to_archive(const std::vector<std::filesystem::path>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
     append_items_to_archive(archive_path, items, options);
@@ -9761,7 +9813,7 @@ void add_to_archive(const std::vector<ArchiveInput>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input_at(input, items, operation);
+        scan_input_at(input, items, operation, options);
     }
 
     ArchiveIndex existing;
@@ -10191,7 +10243,7 @@ void update_archive(const std::vector<std::filesystem::path>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
 
@@ -10216,7 +10268,7 @@ void update_archive(const std::vector<ArchiveInput>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input_at(input, items, operation);
+        scan_input_at(input, items, operation, options);
     }
     if (!fs::exists(archive_path)) {
         if (fresh_only) return;
@@ -10235,7 +10287,7 @@ void sync_archive(const std::vector<std::filesystem::path>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     validate_incoming_items(items, operation);
     if (!fs::exists(archive_path)) {
@@ -10256,7 +10308,7 @@ void sync_archive(const std::vector<ArchiveInput>& inputs,
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input_at(input, items, operation);
+        scan_input_at(input, items, operation, options);
     }
     if (!fs::exists(archive_path)) {
         throw std::runtime_error("path-aware synchronization requires an existing archive");

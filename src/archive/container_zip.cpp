@@ -823,23 +823,25 @@ void reject_unwritable_zip_entries(const std::vector<ZipEntryPlan>& plans) {
 }
 
 std::vector<ScanItem> scan_zip_inputs(const std::vector<fs::path>& inputs,
-                                      const std::shared_ptr<OperationControl>& operation) {
+                                      const CompressionOptions& options) {
+    const auto& operation = options.operation;
     report_operation(operation, OperationStage::scanning, 0, 0, 0, inputs.size());
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input(input, items);
+        scan_input(input, items, options);
     }
     return items;
 }
 
 std::vector<ScanItem> scan_zip_inputs(const std::vector<ArchiveInput>& inputs,
-                                      const std::shared_ptr<OperationControl>& operation) {
+                                      const CompressionOptions& options) {
+    const auto& operation = options.operation;
     report_operation(operation, OperationStage::scanning, 0, 0, 0, inputs.size());
     std::vector<ScanItem> items;
     for (const auto& input : inputs) {
         operation_checkpoint(operation);
-        scan_input_at(input, items, operation);
+        scan_input_at(input, items, operation, options);
     }
     return items;
 }
@@ -1991,14 +1993,14 @@ public:
     void create(const std::vector<std::filesystem::path>& inputs,
                 const std::filesystem::path& archive_path,
                 const CompressionOptions& options) const override {
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         rebuild_zip_archive(archive_path, items, options,
                             [](const ZipEntryPlan&) { return false; },
                             false);
     }
 
     void create(const ArchiveCreateRequest& request) const override {
-        auto items = scan_zip_inputs(request.inputs, request.options.operation);
+        auto items = scan_zip_inputs(request.inputs, request.options);
         rebuild_zip_archive(request.archive_path, items, request.options,
                             [](const ZipEntryPlan&) { return false; },
                             false, request.output.volume_size);
@@ -2008,7 +2010,7 @@ public:
              const std::filesystem::path& archive_path,
              const CompressionOptions& options) const override {
         reject_split_zip_edit(archive_path);
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         rebuild_zip_archive(archive_path, items, options,
                             [](const ZipEntryPlan&) { return true; });
     }
@@ -2017,7 +2019,7 @@ public:
                     const std::filesystem::path& archive_path,
                     const CompressionOptions& options) const override {
         reject_split_zip_edit(archive_path);
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         rebuild_zip_archive(archive_path, items, options,
                             [](const ZipEntryPlan&) { return true; });
     }
@@ -2027,7 +2029,7 @@ public:
                 const CompressionOptions& options,
                 bool fresh_only) const override {
         reject_split_zip_edit(archive_path);
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         if (!fs::exists(archive_path)) {
             if (!fresh_only) {
                 rebuild_zip_archive(archive_path, items, options,
@@ -2044,7 +2046,7 @@ public:
                        const CompressionOptions& options,
                        bool fresh_only) const override {
         reject_split_zip_edit(archive_path);
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         if (!fs::exists(archive_path)) {
             if (fresh_only) return;
             throw std::runtime_error("path-aware ZIP update requires an existing archive");
@@ -2056,7 +2058,7 @@ public:
               const std::filesystem::path& archive_path,
               const CompressionOptions& options) const override {
         reject_split_zip_edit(archive_path);
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         if (!fs::exists(archive_path)) {
             rebuild_zip_archive(archive_path, items, options,
                                 [](const ZipEntryPlan&) { return false; },
@@ -2070,7 +2072,7 @@ public:
                      const std::filesystem::path& archive_path,
                      const CompressionOptions& options) const override {
         reject_split_zip_edit(archive_path);
-        auto items = scan_zip_inputs(inputs, options.operation);
+        auto items = scan_zip_inputs(inputs, options);
         if (!fs::exists(archive_path)) {
             throw std::runtime_error(
                 "path-aware ZIP synchronization requires an existing archive");

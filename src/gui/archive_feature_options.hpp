@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace axiom::gui {
 
@@ -28,6 +30,10 @@ struct ArchiveFeatureOptions {
     bool lock_archive = false;
     bool repack_after_update = false;
     std::wstring comment;
+    // Wildcard patterns separated by ';' or line breaks; see
+    // core/input_filter.hpp. Transient, like the comment.
+    std::wstring exclude_patterns;
+    std::wstring include_patterns;
 
     // Live content deduplication is selected only when creating a new AXAR.
     // Existing archives retain their persisted profile and chunk geometry.
@@ -84,6 +90,35 @@ inline void apply_content_dedup_options(
     options.snapshot_min_chunk_size = features.dedup_min_chunk_size;
     options.snapshot_average_chunk_size = features.dedup_average_chunk_size;
     options.snapshot_max_chunk_size = features.dedup_max_chunk_size;
+}
+
+// The patterns of a "*.tmp; node_modules; build/" field, as UTF-8.
+inline std::vector<std::string> split_input_patterns(std::wstring_view text) {
+    std::vector<std::string> patterns;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        std::size_t end = text.find_first_of(L";\r\n", start);
+        if (end == std::wstring_view::npos) end = text.size();
+        std::wstring_view piece = text.substr(start, end - start);
+        while (!piece.empty() && (piece.front() == L' ' || piece.front() == L'\t')) {
+            piece.remove_prefix(1);
+        }
+        while (!piece.empty() && (piece.back() == L' ' || piece.back() == L'\t')) {
+            piece.remove_suffix(1);
+        }
+        if (!piece.empty()) {
+            const auto bytes = std::filesystem::path(std::wstring(piece)).u8string();
+            patterns.emplace_back(bytes.begin(), bytes.end());
+        }
+        start = end + 1;
+    }
+    return patterns;
+}
+
+inline void apply_input_patterns(const ArchiveFeatureOptions& features,
+                                 axiom::CompressionOptions& options) {
+    options.exclude_patterns = split_input_patterns(features.exclude_patterns);
+    options.include_patterns = split_input_patterns(features.include_patterns);
 }
 
 struct ExtractFeatureOptions {

@@ -22,6 +22,7 @@
 #include "core/hash.hpp"
 #include "core/file_replace.hpp"
 #include "core/file_meta.hpp"
+#include "core/input_filter.hpp"
 #include "core/reed_solomon.hpp"
 #include "core/task_executor.hpp"
 #include "entropy/huffman.hpp"
@@ -9512,6 +9513,128 @@ void test_file_manager_model() {
     AXIOM_CHECK(destinations[2].filename() == L"Data");
 }
 
+void test_input_filter_patterns() {
+    using axiom::core::InputFilter;
+    AXIOM_CHECK(InputFilter::wildcard(std::string("*.tmp"), std::string("a.tmp")));
+    AXIOM_CHECK(InputFilter::wildcard(std::string("a?c"), std::string("abc")));
+    AXIOM_CHECK(!InputFilter::wildcard(std::string("a?c"), std::string("ac")));
+    AXIOM_CHECK(InputFilter::wildcard(std::string("src/*"), std::string("src/x/y.cpp")));
+    AXIOM_CHECK(InputFilter::wildcard(std::string("**"), std::string("")));
+    AXIOM_CHECK(!InputFilter::wildcard(std::string("*.tmp"), std::string("a.tmpx")));
+
+    const InputFilter none;
+    AXIOM_CHECK(!none.active());
+    AXIOM_CHECK(!none.excluded("a/b.tmp", false));
+    AXIOM_CHECK(none.included("a/b.tmp"));
+
+    const InputFilter filter({}, {"*.tmp", "src/build", "cache/", " ./logs/old.log ", ""});
+    AXIOM_CHECK(filter.active());
+    AXIOM_CHECK(!filter.has_includes());
+    AXIOM_CHECK(filter.excluded("x.tmp", false));
+    AXIOM_CHECK(filter.excluded("proj/deep/x.tmp", false));
+    AXIOM_CHECK(!filter.excluded("proj/x.tmpl", false));
+    AXIOM_CHECK(filter.excluded("proj/src/build", true));
+    AXIOM_CHECK(filter.excluded("src/build", true));
+    AXIOM_CHECK(!filter.excluded("proj/mysrc/build", true));  // only from a folder boundary
+    AXIOM_CHECK(filter.excluded("proj/cache", true));
+    AXIOM_CHECK(!filter.excluded("proj/cache", false));  // "cache/" is folders only
+    AXIOM_CHECK(filter.excluded("app/logs/old.log", false));
+#if defined(_WIN32)
+    AXIOM_CHECK(filter.excluded("proj/X.TMP", false));
+    AXIOM_CHECK(filter.excluded("proj\\Src\\Build", true));
+#else
+    AXIOM_CHECK(!filter.excluded("proj/X.TMP", false));
+#endif
+
+    const InputFilter only({"*.cpp", "docs/*.md"}, {});
+    AXIOM_CHECK(only.has_includes());
+    AXIOM_CHECK(!only.excluded("a/b.txt", false));
+    AXIOM_CHECK(only.included("a/b.cpp"));
+    AXIOM_CHECK(only.included("proj/docs/read.md"));
+    AXIOM_CHECK(!only.included("proj/read.md"));
+    AXIOM_CHECK(!only.included("a/b.txt"));
+}
+
+void test_archive_exclude_include() {
+    const auto root = make_temp_dir();
+    const auto proj = root / "proj";
+    fs::create_directories(proj / "src" / "build");
+    fs::create_directories(proj / "node_modules" / "pkg");
+    fs::create_directories(proj / "docs");
+    write_all(proj / "src" / "a.cpp", bytes_from_string("int a;"));
+    write_all(proj / "src" / "build" / "a.obj", bytes_from_string("obj"));
+    write_all(proj / "node_modules" / "pkg" / "i.js", bytes_from_string("js"));
+    write_all(proj / "docs" / "d.md", bytes_from_string("# d"));
+    write_all(proj / "scratch.tmp", bytes_from_string("tmp"));
+
+    const auto paths_of = [](const fs::path& archive) {
+        std::set<std::string> paths;
+        for (const auto& entry : axiom::list_archive(archive)) paths.insert(entry.path);
+        return paths;
+    };
+
+    for (const char* name : {"excluded.axar", "excluded.zip"}) {
+        axiom::CompressionOptions options;
+        options.exclude_patterns = {"*.tmp", "node_modules", "src/build"};
+        const auto archive = root / name;
+        axiom::create_archive({proj}, archive, options);
+        const std::set<std::string> expected = {"proj", "proj/src", "proj/src/a.cpp", "proj/docs",
+                                                "proj/docs/d.md"};
+        AXIOM_CHECK(paths_of(archive) == expected);
+    }
+
+    {
+        axiom::CompressionOptions options;
+        options.include_patterns = {"*.md"};
+        const auto archive = root / "included.axar";
+        axiom::create_archive({proj}, archive, options);
+        const std::set<std::string> expected = {"proj", "proj/docs", "proj/docs/d.md"};
+        AXIOM_CHECK(paths_of(archive) == expected);
+    }
+
+    {
+        // An input that is itself excluded adds nothing.
+        axiom::CompressionOptions options;
+        options.exclude_patterns = {"*.tmp"};
+        const auto archive = root / "top.axar";
+        axiom::create_archive({proj / "docs", proj / "scratch.tmp"}, archive, options);
+        const std::set<std::string> expected = {"docs", "docs/d.md"};
+        AXIOM_CHECK(paths_of(archive) == expected);
+    }
+
+    {
+        // A sync with excludes drops entries archived before they were excluded.
+        const auto archive = root / "synced.axar";
+        axiom::create_archive({proj}, archive);
+        AXIOM_CHECK(paths_of(archive).count("proj/scratch.tmp") == 1);
+        axiom::CompressionOptions options;
+        options.exclude_patterns = {"*.tmp", "build/"};
+        axiom::sync_archive(std::vector<fs::path>{proj}, archive, options);
+        const auto paths = paths_of(archive);
+        AXIOM_CHECK(paths.count("proj/scratch.tmp") == 0);
+        AXIOM_CHECK(paths.count("proj/src/build") == 0);
+        AXIOM_CHECK(paths.count("proj/src/build/a.obj") == 0);
+        AXIOM_CHECK(paths.count("proj/node_modules/pkg/i.js") == 1);
+        AXIOM_CHECK(paths.count("proj/src/a.cpp") == 1);
+    }
+
+    {
+        // The GUI's update preview sees the same set.
+        axiom::CompressionOptions options;
+        options.exclude_patterns = {"*.tmp", "node_modules"};
+        const auto plan = axiom::gui::build_archive_update_plan(
+            {{proj, "proj"}}, {}, axiom::gui::ArchiveUpdateMode::update_newer,
+            axiom::ArchiveFormat::axar, root / "plan.axar", options);
+        std::set<std::string> planned;
+        for (const auto& item : plan.items) planned.insert(item.archive_path);
+        AXIOM_CHECK(planned.count("proj/src/build/a.obj") == 1);
+        AXIOM_CHECK(planned.count("proj/scratch.tmp") == 0);
+        AXIOM_CHECK(planned.count("proj/node_modules") == 0);
+        AXIOM_CHECK(planned.count("proj/node_modules/pkg/i.js") == 0);
+    }
+    fs::remove_all(root);
+}
+
 void test_archive_update_plan_model() {
     const auto root = make_temp_dir();
     const auto source = root / "source";
@@ -9629,6 +9752,8 @@ constexpr RegisteredTest kTests[] = {
     {"file_manager_model", test_file_manager_model},
     {"address_text", test_address_text},
     {"archive_update_plan_model", test_archive_update_plan_model},
+    {"input_filter_patterns", test_input_filter_patterns},
+    {"archive_exclude_include", test_archive_exclude_include},
     {"compression_level_presets", test_compression_level_presets},
     {"swarm_extended_levels", test_swarm_extended_levels},
     {"reversible_transforms_and_v7", test_reversible_transforms_and_v7},

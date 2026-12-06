@@ -191,9 +191,12 @@ struct SourceEntry {
 // from the directory listing itself; asking per path cost two lookups per entry.
 // Returns false with `error` set when enumeration fails for another reason; the
 // entries visited before the failure stand. `visit` may throw.
+// `skip`, when given, leaves an entry out before it is visited, and a folder
+// it skips is not entered.
 bool walk_source_tree(const std::filesystem::path& root,
                       const std::function<void(const SourceEntry&)>& visit,
-                      std::error_code& error);
+                      std::error_code& error,
+                      const std::function<bool(const SourceEntry&)>& skip = {});
 
 // Reapply metadata to an extracted path, best-effort. Attributes are always
 // restored when present; timestamps are restored only when `restore_times` is set.

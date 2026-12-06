@@ -440,6 +440,7 @@ private:
 
         auto options = compression_options(dialog_options);
         const auto mode = dialog_options.features.update_mode;
+        axiom::gui::apply_input_patterns(dialog_options.features, options);
         axiom::gui::apply_content_dedup_options(
             dialog_options.features,
             output_format == axiom::ArchiveFormat::axar &&

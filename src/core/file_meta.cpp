@@ -941,7 +941,8 @@ SourceFileProbe probe_source_file(const std::filesystem::path& path) {
 
 bool walk_source_tree(const std::filesystem::path& root,
                       const std::function<void(const SourceEntry&)>& visit,
-                      std::error_code& error) {
+                      std::error_code& error,
+                      const std::function<bool(const SourceEntry&)>& skip) {
     error.clear();
     struct Level {
         HANDLE find = INVALID_HANDLE_VALUE;
@@ -1019,7 +1020,9 @@ bool walk_source_tree(const std::filesystem::path& root,
             size = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) |
                    data.nFileSizeLow;
         }
-        visit(SourceEntry{path, kind, size});
+        const SourceEntry entry{path, kind, size};
+        if (skip && skip(entry)) continue;
+        visit(entry);
         if (kind == SourceEntryKind::directory) {
             if (open_level(path)) {
                 have_entry = true;
@@ -1387,7 +1390,8 @@ std::optional<std::vector<std::string>> finish_staged_file(
 
 bool walk_source_tree(const std::filesystem::path& root,
                       const std::function<void(const SourceEntry&)>& visit,
-                      std::error_code& error) {
+                      std::error_code& error,
+                      const std::function<bool(const SourceEntry&)>& skip) {
     namespace fs = std::filesystem;
     error.clear();
     for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied,
@@ -1398,16 +1402,25 @@ bool walk_source_tree(const std::filesystem::path& root,
         std::error_code status_error;
         const fs::file_status status = fs::symlink_status(entry.path(), status_error);
         if (status_error) continue;
+        SourceEntryKind kind;
         if (fs::is_symlink(status)) {
-            visit(SourceEntry{entry.path(), SourceEntryKind::symlink, std::nullopt});
+            kind = SourceEntryKind::symlink;
         } else if (is_reparse_point(entry.path())) {
-            visit(SourceEntry{entry.path(), SourceEntryKind::reparse_point, std::nullopt});
+            kind = SourceEntryKind::reparse_point;
             it.disable_recursion_pending();
         } else if (fs::is_directory(status)) {
-            visit(SourceEntry{entry.path(), SourceEntryKind::directory, std::nullopt});
+            kind = SourceEntryKind::directory;
         } else if (fs::is_regular_file(status)) {
-            visit(SourceEntry{entry.path(), SourceEntryKind::regular_file, std::nullopt});
+            kind = SourceEntryKind::regular_file;
+        } else {
+            continue;
         }
+        const SourceEntry visited{entry.path(), kind, std::nullopt};
+        if (skip && skip(visited)) {
+            if (kind == SourceEntryKind::directory) it.disable_recursion_pending();
+            continue;
+        }
+        visit(visited);
     }
     return !error;
 }

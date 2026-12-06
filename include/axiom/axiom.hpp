@@ -715,6 +715,13 @@ struct CompressionOptions {
     std::size_t snapshot_min_chunk_size = 256u << 10;
     std::size_t snapshot_average_chunk_size = 1u << 20;
     std::size_t snapshot_max_chunk_size = 4u << 20;
+    // Wildcard patterns for which files an add, update or sync takes from its
+    // inputs; see core/input_filter.hpp. An excluded folder goes with
+    // everything in it. When include patterns are given, only matching files
+    // are kept, with the folders that hold them. Sync treats what is left out
+    // as absent, so it removes excluded entries already in the archive.
+    std::vector<std::string> exclude_patterns;
+    std::vector<std::string> include_patterns;
 };
 
 // Effort presets, fastest (1) to maximum ratio (9). Each level picks a coherent

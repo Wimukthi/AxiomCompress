@@ -132,6 +132,13 @@ void print_usage() {
         "  --bt                                   (binary-tree match finder)\n"
         "  --optimal          --optimal-depth N   --optimal-candidates N\n"
         "\n"
+        "Choosing files (a, u, f, s):\n"
+        "  -x, --exclude PATTERN   leave out matching files and folders, repeatable:\n"
+        "                          \"*.tmp\" by name anywhere, \"src/build\" by path, \"cache/\" folders only\n"
+        "  -i, --include PATTERN   keep only matching files (with the folders that hold them)\n"
+        "  --exclude-from FILE     --include-from FILE   one pattern per line\n"
+        "  @FILE                   read inputs from FILE, one path per line\n"
+        "\n"
         "Decompression options (d, x, t):\n"
         "  --threads N        default 0 = all hardware threads\n"
         "  --overwrite MODE   extract only: fail (default), skip, all\n"
@@ -741,6 +748,42 @@ void write_key(const fs::path& path, const std::array<std::uint8_t, Size>& key,
     }
 }
 
+// The lines of a list file: inputs or patterns, one a line, without blank
+// lines and lines starting with '#'. A UTF-8 byte order mark is ignored.
+std::vector<std::string> read_list_file(const std::string& name) {
+    std::ifstream input(fs::path(name), std::ios::binary);
+    if (!input) throw std::runtime_error("cannot read list file: " + name);
+    std::vector<std::string> lines;
+    std::string line;
+    bool first = true;
+    while (std::getline(input, line)) {
+        if (first && line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+        first = false;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+            line.pop_back();
+        }
+        const auto start = line.find_first_not_of(" \t");
+        if (start == std::string::npos || line[start] == '#') continue;
+        lines.push_back(line.substr(start));
+    }
+    return lines;
+}
+
+// The inputs of an add, update or sync: each argument, with "@file" read as a
+// list of paths.
+std::vector<fs::path> input_paths(const std::vector<std::string>& args, std::size_t first) {
+    std::vector<fs::path> inputs;
+    for (std::size_t k = first; k < args.size(); ++k) {
+        if (args[k].size() > 1 && args[k].front() == '@') {
+            for (const auto& line : read_list_file(args[k].substr(1))) inputs.emplace_back(line);
+        } else {
+            inputs.emplace_back(args[k]);
+        }
+    }
+    if (inputs.empty()) throw std::runtime_error("no inputs: the list file is empty");
+    return inputs;
+}
+
 // Pulls recognized compression flags out of args, leaving positional arguments.
 bool take_compression_flags(std::vector<std::string>& args,
                             axiom::CompressionOptions& options,
@@ -826,6 +869,18 @@ bool take_compression_flags(std::vector<std::string>& args,
             options.recovery_percent = static_cast<unsigned>(parse_size(next("--recovery")));
             if (options.recovery_percent > 100) {
                 throw std::runtime_error("--recovery must be between 0 and 100");
+            }
+        } else if (arg == "--exclude" || arg == "-x") {
+            options.exclude_patterns.push_back(next("--exclude"));
+        } else if (arg == "--include" || arg == "-i") {
+            options.include_patterns.push_back(next("--include"));
+        } else if (arg == "--exclude-from") {
+            for (auto& line : read_list_file(next("--exclude-from"))) {
+                options.exclude_patterns.push_back(std::move(line));
+            }
+        } else if (arg == "--include-from") {
+            for (auto& line : read_list_file(next("--include-from"))) {
+                options.include_patterns.push_back(std::move(line));
             }
         } else if (arg == "--dedup") {
             if (!allow_content_dedup) {
@@ -1005,7 +1060,7 @@ int run_add(std::vector<std::string> args) {
     }
 
     const fs::path archive = args.front();
-    std::vector<fs::path> inputs(args.begin() + 1, args.end());
+    std::vector<fs::path> inputs = input_paths(args, 1);
     if (archive == fs::path("-")) {
         if (options.enable_content_dedup) {
             throw std::invalid_argument(
@@ -1064,7 +1119,7 @@ int run_update(std::vector<std::string> args, bool fresh_only) {
             "--dedup is only used when creating a new AXAR; updates preserve the archive profile");
     }
     const fs::path archive = args.front();
-    std::vector<fs::path> inputs(args.begin() + 1, args.end());
+    std::vector<fs::path> inputs = input_paths(args, 1);
     ScopedInteractiveProgress progress(fresh_only ? "freshening archive"
                                                   : "updating archive");
     options.operation = progress.operation();
@@ -1091,7 +1146,7 @@ int run_sync(std::vector<std::string> args) {
             "--dedup is only used when creating a new AXAR; sync preserves the archive profile");
     }
     const fs::path archive = args.front();
-    std::vector<fs::path> inputs(args.begin() + 1, args.end());
+    std::vector<fs::path> inputs = input_paths(args, 1);
     ScopedInteractiveProgress progress("synchronizing archive");
     options.operation = progress.operation();
     if (const auto* provider = provider_for_change(archive, options, fs::exists(archive))) {

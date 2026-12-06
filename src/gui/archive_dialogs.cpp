@@ -90,6 +90,8 @@ constexpr int kContentDedup = 2160;
 constexpr int kDedupMinChunk = 2161;
 constexpr int kDedupAverageChunk = 2162;
 constexpr int kDedupMaxChunk = 2163;
+constexpr int kExcludePatterns = 2164;
+constexpr int kIncludePatterns = 2165;
 constexpr int kSettingsTabs = 2200;
 constexpr int kSettingsTabBase = 2210;
 constexpr int kThemeMode = 2230;
@@ -3532,6 +3534,14 @@ private:
 
         update_mode_label_ = page_label(1, L"Update mode");
         update_mode_combo_ = page_combo(1, kUpdateMode, kUpdateModeNames);
+        exclude_label_ = page_label(1, L"Leave out");
+        exclude_edit_ = page_edit(1, kExcludePatterns);
+        SendMessageW(exclude_edit_, EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(L"*.tmp; node_modules; build/"));
+        include_label_ = page_label(1, L"Only include");
+        include_edit_ = page_edit(1, kIncludePatterns);
+        SendMessageW(include_edit_, EM_SETCUEBANNER, TRUE,
+                     reinterpret_cast<LPARAM>(L"all files"));
         comment_label_ = page_label(1, L"Archive comment (text)");
         comment_edit_ = page_edit(1, kArchiveComment,
                                   ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN);
@@ -3725,6 +3735,12 @@ private:
                            L"Unsigned integer from 0 through the available logical processor count. Zero uses all processors.");
         add_dialog_tooltip(tooltip_, comment_edit_,
                            L"Unicode text stored as the archive comment.");
+        add_dialog_tooltip(
+            tooltip_, exclude_edit_,
+            L"Files and folders to leave out, separated by semicolons. A name such as *.tmp or node_modules matches at any depth; a path such as src/build matches from any folder; a trailing slash (cache/) matches folders only. A synchronize also removes matching entries from the archive.");
+        add_dialog_tooltip(
+            tooltip_, include_edit_,
+            L"If set, only files matching one of these semicolon-separated patterns are added, with the folders that hold them. Leave empty to add all files.");
         add_dialog_tooltip(
             tooltip_, lock_archive_,
             L"Mark the completed AXAR archive as locked so later update operations refuse to modify it.");
@@ -5315,6 +5331,8 @@ private:
                 }
                 case 1: {
                     row_pair(update_mode_label_, update_mode_combo_, 340);
+                    row_pair(exclude_label_, exclude_edit_, 2000, false);
+                    row_pair(include_label_, include_edit_, 2000, false);
                     move_page_control(comment_label_, 0, y + scale(5),
                                       label_width, row, scroll_offset);
                     const int comment_height = scale(86);
@@ -5923,6 +5941,8 @@ private:
         }
         set_window_text(path_edit_, output.wstring());
         set_window_text(comment_edit_, create_options.features.comment);
+        set_window_text(exclude_edit_, create_options.features.exclude_patterns);
+        set_window_text(include_edit_, create_options.features.include_patterns);
         set_window_text(password_edit_, create_options.features.password);
         set_window_text(confirm_password_edit_, create_options.features.password);
         set_window_text(volume_size_edit_, create_options.features.volume_size);
@@ -7399,6 +7419,8 @@ private:
             create_options.features.enable_content_dedup = false;
         }
         create_options.features.comment = window_text(comment_edit_);
+        create_options.features.exclude_patterns = trim_dialog_input(window_text(exclude_edit_));
+        create_options.features.include_patterns = trim_dialog_input(window_text(include_edit_));
         create_options.features.volume_size =
             trim_dialog_input(window_text(volume_size_edit_));
         if (create_options.snapshot_repository) {
@@ -8476,6 +8498,10 @@ private:
     HWND update_mode_label_ = nullptr;
     HWND update_mode_combo_ = nullptr;
     HWND comment_label_ = nullptr;
+    HWND exclude_label_ = nullptr;
+    HWND exclude_edit_ = nullptr;
+    HWND include_label_ = nullptr;
+    HWND include_edit_ = nullptr;
     HWND comment_edit_ = nullptr;
     HWND lock_archive_ = nullptr;
     HWND repack_after_update_ = nullptr;

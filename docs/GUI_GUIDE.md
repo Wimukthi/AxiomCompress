@@ -389,7 +389,7 @@ are listed down the left side:
 | Page | What you set there |
 |---|---|
 | Compression | Method, level, dictionary and word size, solid block size, threads, threading model |
-| General | Update mode, archive comment, permanent lock, repack after update, metadata notes |
+| General | Update mode, files to leave out or only include, archive comment, permanent lock, repack after update, metadata notes |
 | Security | Password, filename encryption, show-password toggle, archive signing |
 | Recovery & volumes | Recovery record percentage, split volume size, recovery volumes |
 | SFX | Whether to produce a self-extracting `.exe`, and what it does when run |
@@ -419,6 +419,16 @@ mode when changing an existing archive:
 | Synchronize with source | Mirror the complete source, including removing entries absent from it |
 
 Review the [change plan](#keeping-an-archive-up-to-date) before the update runs.
+
+**Leave out** takes patterns separated by semicolons, such as
+`*.tmp; node_modules; build/`. A name matches at any depth, a path such as
+`src/build` matches from any folder down, and a trailing slash matches folders
+only. **Only include**, when filled in, keeps just the files that match one of
+its patterns, with the folders that hold them. Both apply to every update mode,
+and the change plan shows the result; a synchronize removes matching entries
+already in the archive. The command line has the same rules as `--exclude` and
+`--include`.
+
 Use **Archive comment** for a note stored with an AXAR. **Lock archive against
 further changes** is permanent; leave it off for an archive you will update.
 **Repack affected solid runs after updating**, when available, removes

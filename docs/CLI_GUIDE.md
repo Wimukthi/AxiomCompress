@@ -157,6 +157,38 @@ src` writes a real ZIP, and `axiomc u`, `f`, `s` and `delete` change an existing
 one. Options that only AXAR has (`--recovery`, `--dedup`, `--encrypt-names`) are
 refused for ZIP, and formats Axiom can only read are refused by name.
 
+### Leaving files out
+
+`--exclude` (`-x`) leaves out files and folders, and `--include` (`-i`) keeps
+only the files you name. Both repeat, and both work with `a`, `u`, `f` and `s`,
+for AXAR and ZIP alike:
+
+```powershell
+axiomc a project.axar src -x "*.tmp" -x node_modules -x "build/"
+axiomc a photos.zip "D:\Photos" -i "*.jpg" -i "*.png"
+axiomc s mirror.axar "D:\Current project" --exclude-from ignore.txt
+```
+
+A pattern without a slash matches a name at any depth: `*.tmp`,
+`node_modules`, `Thumbs.db`. A pattern with a slash matches the path inside the
+archive from any folder down, so `src/build` matches `project/src/build` but not
+`project/mysrc/build`. A trailing slash matches folders only (`cache/`). `*`
+matches any run of characters and `?` one; letters match in either case on
+Windows. An excluded folder goes with everything in it. With `--include`, the
+folders that hold the kept files are kept too, and nothing else.
+
+`--exclude-from FILE` and `--include-from FILE` read one pattern a line,
+skipping blank lines and lines that start with `#`. An input written as
+`@FILE` reads the inputs themselves from a file, one path a line:
+
+```powershell
+axiomc a release.axar "@files.txt" -x "*.pdb"
+```
+
+A synchronize treats excluded entries as missing from the source, so it removes
+them from the archive. That is how to drop a folder you no longer want backed
+up, and it is worth listing the result first.
+
 ### How updates avoid redoing work
 
 Update, freshen, and synchronize run as one planned transaction. Files that

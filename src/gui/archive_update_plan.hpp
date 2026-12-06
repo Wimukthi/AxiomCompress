@@ -71,7 +71,8 @@ ArchiveUpdatePlan build_archive_update_plan(
     const std::vector<ArchiveEntry>& existing,
     ArchiveUpdateMode mode,
     ArchiveFormat format,
-    std::filesystem::path archive_path = {});
+    std::filesystem::path archive_path = {},
+    const CompressionOptions& options = {});  // its exclude and include patterns
 
 bool equivalent_archive_update_plans(const ArchiveUpdatePlan& left,
                                      const ArchiveUpdatePlan& right);

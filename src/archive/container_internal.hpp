@@ -128,9 +128,12 @@ struct ScanItem {
     std::optional<std::uint64_t> scanned_size{};
 };
 
-void scan_input(const std::filesystem::path& input, std::vector<ScanItem>& items);
+// Both leave out what options.exclude_patterns and include_patterns name.
+void scan_input(const std::filesystem::path& input, std::vector<ScanItem>& items,
+                const CompressionOptions& options);
 void scan_input_at(const ArchiveInput& input, std::vector<ScanItem>& items,
-                   const std::shared_ptr<OperationControl>& operation);
+                   const std::shared_ptr<OperationControl>& operation,
+                   const CompressionOptions& options);
 std::optional<std::uint64_t> scanned_size_of(const ScanItem& item);
 std::uint64_t scanned_file_bytes(const std::vector<ScanItem>& items);
 bool open_input_with_retry(std::ifstream& input,

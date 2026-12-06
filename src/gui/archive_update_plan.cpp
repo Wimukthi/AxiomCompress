@@ -111,7 +111,8 @@ ArchiveUpdatePlan build_archive_update_plan(
     const std::vector<ArchiveEntry>& existing,
     ArchiveUpdateMode mode,
     ArchiveFormat format,
-    std::filesystem::path archive_path) {
+    std::filesystem::path archive_path,
+    const CompressionOptions& options) {
     ArchiveUpdatePlan plan;
     plan.mode = mode;
     plan.format = format;
@@ -119,7 +120,7 @@ ArchiveUpdatePlan build_archive_update_plan(
 
     std::vector<axiom::ScanItem> scanned;
     for (const auto& input : inputs) {
-        axiom::scan_input_at(input, scanned, nullptr);
+        axiom::scan_input_at(input, scanned, nullptr, options);
     }
 
     std::vector<SourceItem> source;

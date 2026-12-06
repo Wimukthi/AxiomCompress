@@ -14,6 +14,16 @@ Entries are condensed from the
 
 ## [Unreleased]
 
+### Added
+
+- Leave files out when adding. `axiomc a`, `u`, `f` and `s` take `--exclude`
+  (`-x`) and `--include` (`-i`) patterns, `--exclude-from` and `--include-from`
+  pattern files, and `@FILE` lists of inputs; the Add dialog has **Leave out**
+  and **Only include** fields on its General page. A name such as `*.tmp`
+  matches at any depth, a path such as `src/build` from any folder, and
+  `cache/` folders only. A synchronize removes newly excluded entries from the
+  archive.
+
 ## [0.17.5.0] - 2026-11-24
 
 Axiom starts at once on PCs whose hard disks spin down, and its title bar shows
