@@ -8,45 +8,6 @@ namespace axiom::gui {
 
 namespace {
 
-// Refuses an archive whose signature is invalid, or valid but not from a key
-// in the trusted keys folder (when one is set).
-void check_archive_signature(const fs::path& archive, const std::string& password,
-                             const std::wstring& trusted_keys_folder) {
-    const auto signature = axiom::verify_archive_signature(archive, password);
-    if (signature.present && !signature.valid) {
-        throw axiom::FormatError("archive signature is invalid");
-    }
-    if (!signature.present || !signature.valid || trusted_keys_folder.empty()) return;
-    std::error_code iterate_error;
-    for (fs::directory_iterator it(trusted_keys_folder,
-                                   fs::directory_options::skip_permission_denied,
-                                   iterate_error), end;
-         !iterate_error && it != end; it.increment(iterate_error)) {
-        std::error_code status_error;
-        if (!it->is_regular_file(status_error)) continue;
-        if (key_file_contains_public_key(it->path(), signature.public_key)) return;
-    }
-    throw axiom::FormatError("archive signature is valid but not trusted");
-}
-
-// extract_all, repairing the archive from its recovery record and trying once
-// more when it is damaged and the caller allows it.
-void extract_with_recovery(const axiom::ArchiveProvider* provider, const fs::path& archive,
-                           const fs::path& destination, const axiom::ExtractOptions& options,
-                           bool attempt_recovery, bool has_recovery_record) {
-    try {
-        provider->extract_all(archive, destination, options);
-    } catch (const axiom::FormatError&) {
-        if (!attempt_recovery || !has_recovery_record ||
-            !axiom::repair_archive(archive, options.operation)) {
-            throw;
-        }
-        auto retry_options = options;
-        retry_options.overwrite = axiom::ExtractOptions::Overwrite::overwrite;
-        provider->extract_all(archive, destination, retry_options);
-    }
-}
-
 class QuickAddController {
 public:
     int run(HINSTANCE instance, std::vector<fs::path> inputs) {
@@ -1093,7 +1054,8 @@ private:
             hwnd_, kOperationDoneMessage,
             L"Extracting archive", L"Extracted to: " + destination.wstring(),
             [archive = archive_, provider, destination, options,
-             attempt_recovery, verify_signature, trusted_keys_folder](
+             attempt_recovery, verify_signature, trusted_keys_folder,
+             delete_archive = dialog_options.delete_archive](
                 std::shared_ptr<axiom::OperationControl> operation) mutable {
                 auto run_options = options;
                 run_options.operation = operation;
@@ -1102,8 +1064,13 @@ private:
                 if (verify_signature && live_capabilities.authenticity) {
                     check_archive_signature(archive, run_options.password, trusted_keys_folder);
                 }
-                extract_with_recovery(provider, archive, destination, run_options,
-                                      attempt_recovery, live_capabilities.recovery_records);
+                extract_archive_part(provider, archive, {}, {}, destination, run_options,
+                                     attempt_recovery, live_capabilities.recovery_records);
+                if (delete_archive && !move_to_recycle_bin(archive_volume_files(archive))) {
+                    operation->add_warning(
+                        {axiom::core::path_to_utf8(archive),
+                         "was extracted but could not be moved to the Recycle Bin"});
+                }
             });
         if (!started) {
             restore_operation_priority();
@@ -1214,8 +1181,9 @@ private:
                                 }
                             }
                         }
-                        extract_with_recovery(item.provider, item.archive, target.destination,
-                                              run_options, true, live.recovery_records);
+                        extract_archive_part(item.provider, item.archive, {}, {},
+                                             target.destination, run_options, true,
+                                             live.recovery_records);
                         if (kept != 0) {
                             operation->add_warning(
                                 {utf8(item.archive.filename().wstring()),

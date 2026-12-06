@@ -2,6 +2,7 @@
 // archive editing commands, drag-and-drop staging, and operation lifecycle.
 
 #include "gui/main_window_internal.hpp"
+#include "gui/extract_batch.hpp"
 
 #include <algorithm>
 #include <unordered_set>
@@ -4086,6 +4087,24 @@ void MainWindow::on_extract() {
     dialog_options.features.verify_signature = application_options_.verify_signatures;
     const bool encrypted = capabilities.encrypted;
     dialog_options.feature_availability.encryption = encrypted;
+    // Browsing inside this archive, the selected items and the folder on
+    // screen can be extracted on their own.
+    std::vector<std::string> selected_entries;
+    std::string current_folder;
+    if (history_.current().kind == axiom::gui::BrowserLocationKind::archive &&
+        same_filesystem_path(history_.current().archive_path, *archive)) {
+        selected_entries = selected_archive_paths();
+        current_folder = history_.current().archive_directory;
+        while (!current_folder.empty() && current_folder.back() == '/') current_folder.pop_back();
+        while (!current_folder.empty() && current_folder.front() == '/') {
+            current_folder.erase(current_folder.begin());
+        }
+        dialog_options.selected_count = selected_entries.size();
+        dialog_options.current_folder = widen(current_folder);
+        if (!selected_entries.empty()) {
+            dialog_options.scope = axiom::gui::ExtractArchiveDialogOptions::Scope::selected;
+        }
+    }
     if (!axiom::gui::show_extract_archive_dialog(hwnd_, *archive, dialog_options)) return;
     if (dialog_options.destination.has_parent_path()) {
         persisted_settings_.last_extract_destination_folder =
@@ -4113,57 +4132,40 @@ void MainWindow::on_extract() {
     const bool verify_signature = dialog_options.features.verify_signature;
     const std::wstring trusted_keys_folder = application_options_.trusted_keys_folder;
 
+    std::vector<std::string> entries;
+    std::string relative_to;
+    if (dialog_options.scope == axiom::gui::ExtractArchiveDialogOptions::Scope::selected) {
+        entries = std::move(selected_entries);
+        relative_to = current_folder;
+    } else if (dialog_options.scope ==
+               axiom::gui::ExtractArchiveDialogOptions::Scope::current_folder) {
+        relative_to = current_folder;
+    }
+    const bool delete_archive = dialog_options.delete_archive;
+
     operation_archive_output_ = attempt_recovery ? *archive : fs::path{};
     start_operation(L"Extracting...",
                     L"Extracted to: " + dialog_options.destination.wstring(),
                     [archive = *archive, provider, output = dialog_options.destination, options,
-                     attempt_recovery, verify_signature, trusted_keys_folder](
+                     attempt_recovery, verify_signature, trusted_keys_folder,
+                     entries = std::move(entries), relative_to = std::move(relative_to),
+                     delete_archive](
                         std::shared_ptr<axiom::OperationControl> operation) mutable {
                         auto run_options = options;
                         run_options.operation = operation;
                         const auto capabilities =
                             provider->capabilities(archive, run_options.password);
                         if (verify_signature && capabilities.authenticity) {
-                            const auto signature = axiom::verify_archive_signature(
-                                archive, run_options.password);
-                            if (signature.present && !signature.valid) {
-                                throw axiom::FormatError("archive signature is invalid");
-                            }
-                            if (signature.present && signature.valid &&
-                                !trusted_keys_folder.empty()) {
-                                bool trusted = false;
-                                std::error_code iterate_error;
-                                for (fs::directory_iterator it(
-                                         trusted_keys_folder,
-                                         fs::directory_options::skip_permission_denied,
-                                         iterate_error), end;
-                                     !iterate_error && it != end;
-                                     it.increment(iterate_error)) {
-                                    std::error_code status_error;
-                                    if (!it->is_regular_file(status_error)) continue;
-                                    if (key_file_contains_public_key(it->path(),
-                                                                    signature.public_key)) {
-                                        trusted = true;
-                                        break;
-                                    }
-                                }
-                                if (!trusted) {
-                                    throw axiom::FormatError(
-                                        "archive signature is valid but not trusted");
-                                }
-                            }
+                            check_archive_signature(archive, run_options.password,
+                                                    trusted_keys_folder);
                         }
-                        try {
-                            provider->extract_all(archive, output, run_options);
-                        } catch (const axiom::FormatError&) {
-                            if (!attempt_recovery || !capabilities.recovery_records ||
-                                !axiom::repair_archive(archive, operation)) {
-                                throw;
-                            }
-                            auto retry_options = run_options;
-                            retry_options.overwrite =
-                                axiom::ExtractOptions::Overwrite::overwrite;
-                            provider->extract_all(archive, output, retry_options);
+                        extract_archive_part(provider, archive, entries, relative_to, output,
+                                             run_options, attempt_recovery,
+                                             capabilities.recovery_records);
+                        if (delete_archive && !move_to_recycle_bin(archive_volume_files(archive))) {
+                            operation->add_warning(
+                                {axiom::core::path_to_utf8(archive),
+                                 "was extracted but could not be moved to the Recycle Bin"});
                         }
                     });
 }
@@ -4442,8 +4444,18 @@ void MainWindow::on_operation_done(LPARAM lparam) {
                                                            : L"Operation failed: ") +
                result->message);
     set_status(result->message);
+    std::error_code archive_gone_error;
+    const bool archive_gone =
+        history_.current().kind == axiom::gui::BrowserLocationKind::archive &&
+        !fs::exists(history_.current().archive_path, archive_gone_error) &&
+        !archive_gone_error;
     if (result->ok && !open_after.empty()) {
         navigate_to(axiom::gui::BrowserLocation::archive(std::move(open_after)));
+    } else if (archive_gone) {
+        // Deleted after extracting: show the folder it was in.
+        archive_catalog_.reset();
+        navigate_to(axiom::gui::BrowserLocation::filesystem(
+            history_.current().archive_path.parent_path()));
     } else {
         on_navigate_refresh();
     }

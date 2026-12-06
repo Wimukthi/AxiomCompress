@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -148,6 +149,69 @@ inline std::filesystem::path unused_path(const std::filesystem::path& wanted) {
         if (!std::filesystem::exists(candidate, error) && !error) return candidate;
     }
     return wanted;
+}
+
+// The files that make up an archive: the archive itself and, for a
+// multi-volume set, every volume of it beside it (name.part2.rar, name.r00,
+// name.7z.002, name.z01, name.part002.axar, name.rev001). For deleting an
+// archive once it has been extracted.
+inline std::vector<std::filesystem::path> archive_volume_files(const std::filesystem::path& archive) {
+    using namespace extract_batch_detail;
+    std::vector<std::filesystem::path> files{archive};
+    const std::wstring folded = lower(archive.filename().wstring());
+    // What every other volume's lowered name must look like.
+    std::function<bool(const std::wstring&)> member;
+    if (const auto part = rar_part(folded)) {
+        const std::wstring base = part->first;
+        member = [base](const std::wstring& name) {
+            const auto other = rar_part(name);
+            return other && other->first == base;
+        };
+    } else if (const auto numbered = numbered_part(folded)) {
+        const std::wstring base = numbered->first;
+        member = [base](const std::wstring& name) {
+            const auto other = numbered_part(name);
+            return other && other->first == base;
+        };
+    } else if (ends_with(folded, L".rar") || ends_with(folded, L".zip")) {
+        const std::wstring base = folded.substr(0, folded.size() - 4);
+        const wchar_t letter = folded[folded.size() - 3];  // r or z
+        member = [base, letter](const std::wstring& name) {
+            return name.size() == base.size() + 4 && name.compare(0, base.size(), base) == 0 &&
+                   name[base.size()] == L'.' && name[base.size() + 1] == letter &&
+                   all_digits(std::wstring_view(name).substr(base.size() + 2));
+        };
+    } else if (ends_with(folded, L".axar")) {
+        // name.part001.axar volumes and their name.rev001 recovery volumes.
+        const std::wstring stem = folded.substr(0, folded.size() - 5);
+        const auto dot = stem.rfind(L".part");
+        if (dot != std::wstring::npos && all_digits(std::wstring_view(stem).substr(dot + 5))) {
+            const std::wstring base = stem.substr(0, dot);
+            member = [base](const std::wstring& name) {
+                const auto is = [&](std::wstring_view tag, std::wstring_view tail) {
+                    if (name.size() <= base.size() + tag.size() + tail.size()) return false;
+                    if (name.compare(0, base.size(), base) != 0) return false;
+                    std::wstring_view rest = std::wstring_view(name).substr(base.size());
+                    if (rest.substr(0, tag.size()) != tag) return false;
+                    rest.remove_prefix(tag.size());
+                    if (!ends_with(rest, tail)) return false;
+                    return all_digits(rest.substr(0, rest.size() - tail.size()));
+                };
+                return is(L".part", L".axar") || is(L".rev", L"");
+            };
+        }
+    }
+    if (!member) return files;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(archive.parent_path(), error), end;
+         !error && it != end; it.increment(error)) {
+        std::error_code status_error;
+        if (!it->is_regular_file(status_error)) continue;
+        const std::wstring name = lower(it->path().filename().wstring());
+        if (name != folded && member(name)) files.push_back(it->path());
+    }
+    std::sort(files.begin() + 1, files.end());
+    return files;
 }
 
 struct ExtractBatchTarget {

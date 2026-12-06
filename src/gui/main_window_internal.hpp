@@ -313,6 +313,22 @@ void remove_temp_directories(const std::vector<TempDirectoryRecord>& directories
                              bool wipe_sensitive, const axiom::OperationControl& progress);
 bool key_file_contains_public_key(const fs::path& path,
                                   const std::array<std::uint8_t, 32>& public_key);
+// Refuses an archive whose signature is invalid, or valid but not from a key
+// in the trusted keys folder (when one is set).
+void check_archive_signature(const fs::path& archive, const std::string& password,
+                             const std::wstring& trusted_keys_folder);
+// Extracts `entries` (all of the archive when empty) into `destination`,
+// without the archive folder `relative_to` in front of their paths, so a file
+// selected in docs/ lands in destination, not destination/docs. When the
+// archive is damaged and has a recovery record, repairs it and tries once more
+// if `attempt_recovery` is set.
+void extract_archive_part(const axiom::ArchiveProvider* provider, const fs::path& archive,
+                          const std::vector<std::string>& entries,
+                          const std::string& relative_to, const fs::path& destination,
+                          const axiom::ExtractOptions& options, bool attempt_recovery,
+                          bool has_recovery_record);
+// Moves files to the Recycle Bin from any thread; false if Windows refused.
+bool move_to_recycle_bin(const std::vector<fs::path>& paths);
 bool set_registry_string(HKEY root, const std::wstring& subkey,
                          const wchar_t* name, const std::wstring& value);
 std::wstring registry_string(HKEY root, const std::wstring& subkey, const wchar_t* name);

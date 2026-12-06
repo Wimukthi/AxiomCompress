@@ -247,6 +247,14 @@ struct ExtractArchiveDialogOptions {
     std::size_t thread_count = 0;
     bool overwrite = false;
     bool restore_mtime = true;
+    // Opened from inside an archive, the dialog also offers the selected
+    // items and the folder on screen. Zero / empty leaves that choice out.
+    std::size_t selected_count = 0;
+    std::wstring current_folder;
+    enum class Scope { all, selected, current_folder };
+    Scope scope = Scope::all;
+    // Recycle the archive, and every volume of it, once it is extracted.
+    bool delete_archive = false;
     ExtractFeatureOptions features;
     ArchiveFeatureAvailability feature_availability;
 };

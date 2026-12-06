@@ -28,6 +28,12 @@ Entries are condensed from the
   a dialog. The folder is named after the archive, and an archive that already
   holds a single folder of that name is not given a second one around it.
   Existing files are never replaced.
+- The Extract dialog, opened while browsing inside an archive, can extract just
+  the selected items or everything in the folder on screen, placed directly in
+  the destination without the archive folders above them.
+- **Delete the archive after extracting** in the Extract dialog moves the
+  archive, with every volume of a multi-volume set, to the Recycle Bin once
+  extraction succeeds.
 
 ## [0.17.5.0] - 2026-11-24
 

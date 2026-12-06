@@ -3,6 +3,7 @@
 // pickers.
 
 #include "gui/main_window_internal.hpp"
+#include "gui/extract_batch.hpp"
 
 #include "core/path_text.hpp"
 
@@ -719,6 +720,150 @@ for (std::size_t index = 0; index < common; ++index) {
 }
 if (left.size() == right.size()) return 0;
 return left.size() < right.size() ? -1 : 1;
+}
+
+void check_archive_signature(const fs::path& archive, const std::string& password,
+                             const std::wstring& trusted_keys_folder) {
+    const auto signature = axiom::verify_archive_signature(archive, password);
+    if (signature.present && !signature.valid) {
+        throw axiom::FormatError("archive signature is invalid");
+    }
+    if (!signature.present || !signature.valid || trusted_keys_folder.empty()) return;
+    std::error_code iterate_error;
+    for (fs::directory_iterator it(trusted_keys_folder,
+                                   fs::directory_options::skip_permission_denied,
+                                   iterate_error), end;
+         !iterate_error && it != end; it.increment(iterate_error)) {
+        std::error_code status_error;
+        if (!it->is_regular_file(status_error)) continue;
+        if (key_file_contains_public_key(it->path(), signature.public_key)) return;
+    }
+    throw axiom::FormatError("archive signature is valid but not trusted");
+}
+
+namespace {
+
+// Moves what is in `from` into `to`, merging folders that exist in both.
+// Same volume, so every move is a rename.
+void move_extracted_contents(const fs::path& from, const fs::path& to,
+                             axiom::ExtractOptions::Overwrite overwrite) {
+    std::error_code error;
+    fs::create_directories(to, error);
+    if (error) throw fs::filesystem_error("cannot create folder", to, error);
+    std::vector<fs::path> children;
+    for (fs::directory_iterator it(from, error), end; !error && it != end; it.increment(error)) {
+        children.push_back(it->path());
+    }
+    if (error) throw fs::filesystem_error("cannot read folder", from, error);
+    for (const auto& child : children) {
+        const fs::path target = to / child.filename();
+        std::error_code status_error;
+        const auto target_status = fs::symlink_status(target, status_error);
+        const bool exists = !status_error && fs::exists(target_status);
+        if (!exists) {
+            fs::rename(child, target);
+            continue;
+        }
+        const auto child_status = fs::symlink_status(child, status_error);
+        if (fs::is_directory(child_status) && fs::is_directory(target_status)) {
+            move_extracted_contents(child, target, overwrite);
+            continue;
+        }
+        if (overwrite == axiom::ExtractOptions::Overwrite::skip) continue;
+        if (overwrite == axiom::ExtractOptions::Overwrite::fail || fs::is_directory(target_status)) {
+            throw std::runtime_error("destination already exists: " +
+                                     axiom::core::path_to_utf8(target));
+        }
+        fs::remove(target);
+        fs::rename(child, target);
+    }
+}
+
+std::string trimmed_archive_folder(std::string folder) {
+    std::replace(folder.begin(), folder.end(), '\\', '/');
+    while (!folder.empty() && folder.front() == '/') folder.erase(folder.begin());
+    while (!folder.empty() && folder.back() == '/') folder.pop_back();
+    return folder;
+}
+
+}  // namespace
+
+void extract_archive_part(const axiom::ArchiveProvider* provider, const fs::path& archive,
+                          const std::vector<std::string>& entries,
+                          const std::string& relative_to, const fs::path& destination,
+                          const axiom::ExtractOptions& options, bool attempt_recovery,
+                          bool has_recovery_record) {
+    const std::string prefix = trimmed_archive_folder(relative_to);
+    const auto run = [&](const axiom::ExtractOptions& run_options) {
+        if (entries.empty() && prefix.empty()) {
+            provider->extract_all(archive, destination, run_options);
+            return;
+        }
+        const std::vector<std::string> wanted = entries.empty()
+            ? std::vector<std::string>{prefix} : entries;
+        if (prefix.empty()) {
+            provider->extract_selected(archive, wanted, destination, run_options);
+            return;
+        }
+        // Into a hidden folder inside the destination, then up out of the
+        // archive folder: same volume, so the move is a rename per item.
+        std::error_code error;
+        fs::create_directories(destination, error);
+        if (error) throw fs::filesystem_error("cannot create folder", destination, error);
+        const fs::path staging = unused_path(destination / L".axiom-extract");
+        try {
+            auto staged_options = run_options;
+            staged_options.overwrite = axiom::ExtractOptions::Overwrite::overwrite;
+            provider->extract_selected(archive, wanted, staging, staged_options);
+            move_extracted_contents(staging / core::path_from_utf8(prefix), destination,
+                                    run_options.overwrite);
+        } catch (...) {
+            fs::remove_all(staging, error);
+            throw;
+        }
+        fs::remove_all(staging, error);
+    };
+    try {
+        run(options);
+    } catch (const axiom::FormatError&) {
+        if (!attempt_recovery || !has_recovery_record ||
+            !axiom::repair_archive(archive, options.operation)) {
+            throw;
+        }
+        auto retry_options = options;
+        retry_options.overwrite = axiom::ExtractOptions::Overwrite::overwrite;
+        run(retry_options);
+    }
+}
+
+bool move_to_recycle_bin(const std::vector<fs::path>& paths) {
+    if (paths.empty()) return true;
+    // IFileOperation wants a single-threaded apartment of its own on a worker.
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    HRESULT result;
+    {
+        ComPtr<IFileOperation> operation;
+        result = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(operation.put()));
+        if (SUCCEEDED(result)) {
+            result = operation->SetOperationFlags(
+                FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT |
+                FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+        }
+        for (const auto& path : paths) {
+            if (FAILED(result)) break;
+            ComPtr<IShellItem> item;
+            result = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()));
+            if (SUCCEEDED(result)) result = operation->DeleteItem(item.get(), nullptr);
+        }
+        if (SUCCEEDED(result)) result = operation->PerformOperations();
+        BOOL aborted = FALSE;
+        if (SUCCEEDED(result) && SUCCEEDED(operation->GetAnyOperationsAborted(&aborted)) && aborted) {
+            result = E_ABORT;
+        }
+    }
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    return SUCCEEDED(result);
 }
 
 }  // namespace axiom::gui

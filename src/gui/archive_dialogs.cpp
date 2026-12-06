@@ -41,6 +41,8 @@ constexpr int kCompressionMethod = 2004;
 constexpr int kThreads = 2006;
 constexpr int kOverwrite = 2007;
 constexpr int kRestoreTime = 2008;
+constexpr int kExtractScope = 2030;
+constexpr int kDeleteArchive = 2031;
 constexpr int kConfirmDelete = 2009;
 constexpr int kShowHidden = 2010;
 constexpr int kDictionarySize = 2012;
@@ -2377,7 +2379,8 @@ public:
                 : mode_ == DialogMode::settings ? 920 : 540,
             mode_ == DialogMode::create_archive
                 ? kCreateInitialClientHeight
-                : mode_ == DialogMode::settings ? 650 : 290,
+                : mode_ == DialogMode::settings ? 650
+                                                : 320 + (extract_has_scope() ? 42 : 0),
             window_style, extended_style, dpi_);
         int width = initial_size.cx;
         int height = initial_size.cy;
@@ -3870,6 +3873,31 @@ private:
             path_edit_ = control(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, kPathEdit);
             browse_ = control(L"BUTTON", L"Browse...", WS_TABSTOP | BS_OWNERDRAW, kBrowse);
         }
+        if (mode_ == DialogMode::extract_archive && extract_has_scope()) {
+            scope_label_ = label(L"Files to extract");
+            scope_combo_ = control(
+                L"COMBOBOX", L"", WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST |
+                    CBS_OWNERDRAWFIXED | CBS_HASSTRINGS, kExtractScope);
+            SendMessageW(scope_combo_, CB_SETITEMHEIGHT, 0, scale(24));
+            SendMessageW(scope_combo_, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), scale(24));
+            const auto add_scope = [&](const std::wstring& text, ExtractArchiveDialogOptions::Scope scope) {
+                const LRESULT index = SendMessageW(scope_combo_, CB_ADDSTRING, 0,
+                                                   reinterpret_cast<LPARAM>(text.c_str()));
+                SendMessageW(scope_combo_, CB_SETITEMDATA, static_cast<WPARAM>(index),
+                             static_cast<LPARAM>(scope));
+            };
+            add_scope(L"The whole archive", ExtractArchiveDialogOptions::Scope::all);
+            if (extract_options.selected_count != 0) {
+                const auto count = extract_options.selected_count;
+                add_scope(count == 1 ? std::wstring(L"The selected item")
+                                     : L"The " + std::to_wstring(count) + L" selected items",
+                          ExtractArchiveDialogOptions::Scope::selected);
+            }
+            if (!extract_options.current_folder.empty()) {
+                add_scope(L"Everything in " + extract_options.current_folder,
+                          ExtractArchiveDialogOptions::Scope::current_folder);
+            }
+        }
         level_label_ = label(L"Compression level");
         level_combo_ = selection_combo(kLevel, kLevelNames);
         if (mode_ == DialogMode::create_archive) {
@@ -3887,6 +3915,8 @@ private:
                                  WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW, kOverwrite);
             restore_time_ = control(L"BUTTON", L"Restore modified times",
                                     WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW, kRestoreTime);
+            delete_archive_ = control(L"BUTTON", L"Delete the archive after extracting",
+                                      WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW, kDeleteArchive);
         } else if (mode_ == DialogMode::settings) {
             confirm_delete_ = control(L"BUTTON", L"Confirm before deleting",
                                       WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW, kConfirmDelete);
@@ -3914,6 +3944,16 @@ private:
                            L"Allow extracted files to replace existing files with the same path.");
         add_dialog_tooltip(tooltip_, restore_time_,
                            L"Restore each extracted item's stored last-modified timestamp.");
+        if (delete_archive_ != nullptr) {
+            add_dialog_tooltip(
+                tooltip_, delete_archive_,
+                L"After everything is extracted without an error, move the archive, and every volume of a multi-volume archive, to the Recycle Bin.");
+        }
+        if (scope_combo_ != nullptr) {
+            add_dialog_tooltip(
+                tooltip_, scope_combo_,
+                L"Extract the whole archive, only the items selected in Axiom, or everything in the folder on screen. Selected items and folder contents are placed directly in the destination, without the archive folders above them.");
+        }
         load_values();
         layout();
     }
@@ -3933,6 +3973,19 @@ private:
             set_window_text(summary_, archive_path.filename().wstring());
             overwrite_checked_ = extract_options.overwrite;
             restore_time_checked_ = extract_options.restore_mtime;
+            delete_archive_checked_ = extract_options.delete_archive;
+            if (scope_combo_ != nullptr) {
+                const auto count = SendMessageW(scope_combo_, CB_GETCOUNT, 0, 0);
+                for (LRESULT index = 0; index < count; ++index) {
+                    if (SendMessageW(scope_combo_, CB_GETITEMDATA, static_cast<WPARAM>(index), 0) ==
+                        static_cast<LRESULT>(extract_options.scope)) {
+                        SendMessageW(scope_combo_, CB_SETCURSEL, static_cast<WPARAM>(index), 0);
+                    }
+                }
+                if (SendMessageW(scope_combo_, CB_GETCURSEL, 0, 0) == CB_ERR) {
+                    SendMessageW(scope_combo_, CB_SETCURSEL, 0, 0);
+                }
+            }
         } else {
             level = application_options.default_level;
             threads = application_options.default_thread_count;
@@ -4841,6 +4894,13 @@ private:
             MoveWindow(browse_, client.right - margin - browse_width, y, browse_width, row_height, TRUE);
             y += row_height + gap;
         }
+        if (scope_combo_ != nullptr) {
+            MoveWindow(scope_label_, margin, y + scale(6), label_width, row_height, TRUE);
+            MoveWindow(scope_combo_, margin + label_width, y,
+                       std::min(scale(320), static_cast<int>(client.right) - margin * 2 - label_width),
+                       scale(200), TRUE);
+            y += row_height + gap;
+        }
         if (mode_ != DialogMode::extract_archive) {
             MoveWindow(level_label_, margin, y + scale(6), label_width, row_height, TRUE);
             MoveWindow(level_combo_, margin + label_width, y, scale(230), scale(250), TRUE);
@@ -4870,6 +4930,8 @@ private:
             MoveWindow(overwrite_, margin + label_width, y, scale(220), row_height, TRUE);
             y += row_height;
             MoveWindow(restore_time_, margin + label_width, y, scale(220), row_height, TRUE);
+            y += row_height;
+            MoveWindow(delete_archive_, margin + label_width, y, scale(300), row_height, TRUE);
         } else if (mode_ == DialogMode::settings) {
             MoveWindow(confirm_delete_, margin + label_width, y, scale(230), row_height, TRUE);
             y += row_height;
@@ -7301,6 +7363,15 @@ private:
             extract_options.thread_count = *threads;
             extract_options.overwrite = overwrite_checked_;
             extract_options.restore_mtime = restore_time_checked_;
+            extract_options.delete_archive = delete_archive_checked_;
+            extract_options.scope = ExtractArchiveDialogOptions::Scope::all;
+            if (scope_combo_ != nullptr) {
+                const LRESULT index = SendMessageW(scope_combo_, CB_GETCURSEL, 0, 0);
+                if (index != CB_ERR) {
+                    extract_options.scope = static_cast<ExtractArchiveDialogOptions::Scope>(
+                        SendMessageW(scope_combo_, CB_GETITEMDATA, static_cast<WPARAM>(index), 0));
+                }
+            }
         } else {
             application_options.default_level = level_;
             application_options.default_thread_count = *threads;
@@ -7662,10 +7733,16 @@ private:
         restore_dialog_owner(owner, owner_was_enabled);
     }
 
+    bool extract_has_scope() const {
+        return mode_ == DialogMode::extract_archive &&
+               (extract_options.selected_count != 0 || !extract_options.current_folder.empty());
+    }
+
     bool checkbox_checked(int id) const {
         switch (id) {
             case kOverwrite: return overwrite_checked_;
             case kRestoreTime: return restore_time_checked_;
+            case kDeleteArchive: return delete_archive_checked_;
             case kConfirmDelete:
                 return mode_ == DialogMode::settings
                     ? application_options.confirm_delete
@@ -7732,6 +7809,7 @@ private:
         switch (id) {
             case kOverwrite: overwrite_checked_ = !overwrite_checked_; break;
             case kRestoreTime: restore_time_checked_ = !restore_time_checked_; break;
+            case kDeleteArchive: delete_archive_checked_ = !delete_archive_checked_; break;
             case kConfirmDelete:
                 if (mode_ == DialogMode::settings) {
                     application_options.confirm_delete = !application_options.confirm_delete;
@@ -7924,6 +8002,7 @@ private:
         switch (id) {
             case kOverwrite:
             case kRestoreTime:
+            case kDeleteArchive:
             case kConfirmDelete:
             case kShowHidden:
             case kRestoreWindowPlacement:
@@ -8399,6 +8478,7 @@ private:
                         return 0;
                     case kOverwrite: toggle(kOverwrite, overwrite_); return 0;
                     case kRestoreTime: toggle(kRestoreTime, restore_time_); return 0;
+                    case kDeleteArchive: toggle(kDeleteArchive, delete_archive_); return 0;
                     case kConfirmDelete: toggle(kConfirmDelete, confirm_delete_); return 0;
                     case kShowHidden: toggle(kShowHidden, show_hidden_); return 0;
                     case kLockArchive: toggle(kLockArchive, lock_archive_); return 0;
@@ -8465,6 +8545,7 @@ private:
     int level_ = 5;
     bool overwrite_checked_ = false;
     bool restore_time_checked_ = true;
+    bool delete_archive_checked_ = false;
     bool confirm_delete_checked_ = true;
     bool show_hidden_checked_ = true;
     bool create_show_password_ = false;
@@ -8577,6 +8658,9 @@ private:
     HWND dedup_info_ = nullptr;
     HWND overwrite_ = nullptr;
     HWND restore_time_ = nullptr;
+    HWND delete_archive_ = nullptr;
+    HWND scope_label_ = nullptr;
+    HWND scope_combo_ = nullptr;
     HWND confirm_delete_ = nullptr;
     HWND show_hidden_ = nullptr;
     HWND accept_ = nullptr;
